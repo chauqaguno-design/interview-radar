@@ -1,0 +1,130 @@
+/* 4-Layer Elevation Design Tokens (Light / Warm / Dark) */
+:root,
+[data-theme='light'] {
+  --canvas: #f2f4f8;
+  --sidebar: #eceff5;
+  --surface: #ffffff;
+  --surface-alt: #f6f8fb;
+  --surface-hover: #f0f3f9;
+
+  --text-primary: #141925;
+  --text-secondary: #4e596e;
+  --text-muted: #7a869e;
+
+  --border: rgba(20, 25, 37, 0.08);
+  --border-strong: rgba(20, 25, 37, 0.15);
+
+  --accent: #3b5bdb;
+  --accent-hover: #314ec4;
+  --accent-soft: rgba(59, 91, 219, 0.1);
+  --accent-border: rgba(59, 91, 219, 0.28);
+
+  --success: #0e9f6e;
+  --success-soft: rgba(14, 159, 110, 0.11);
+  --warning: #c27803;
+  --warning-soft: rgba(194, 120, 3, 0.11);
+  --danger: #d63939;
+  --danger-soft: rgba(214, 57, 57, 0.1);
+
+  --java-color: #c2590a;
+  --java-soft: rgba(194, 89, 10, 0.11);
+  --agent-color: #6d28d9;
+  --agent-soft: rgba(109, 40, 217, 0.1);
+  --intern-color: #0284c7;
+  --intern-soft: rgba(2, 132, 199, 0.1);
+  --autumn-color: #0f766e;
+  --autumn-soft: rgba(15, 118, 110, 0.11);
+
+  --code-bg: #f1f4f9;
+  --code-border: rgba(20, 25, 37, 0.09);
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.04);
+  --backdrop: rgba(15, 23, 42, 0.32);
+  --scrollbar-thumb: rgba(20, 25, 37, 0.16);
+  --scrollbar-thumb-hover: rgba(20, 25, 37, 0.28);
+}
+
+[data-theme='warm'] {
+  --canvas: #f2ede4;
+  --sidebar: #eae3d7;
+  --surface: #fbf8f3;
+  --surface-alt: #f3eee5;
+  --surface-hover: #ede6da;
+
+  --text-primary: #26211b;
+  --text-secondary: #5c5347;
+  --text-muted: #867b6c;
+
+  --border: rgba(38, 33, 27, 0.09);
+  --border-strong: rgba(38, 33, 27, 0.17);
+
+  --accent: #3d5a99;
+  --accent-hover: #314a80;
+  --accent-soft: rgba(61, 90, 153, 0.11);
+  --accent-border: rgba(61, 90, 153, 0.28);
+
+  --success: #1b875b;
+  --success-soft: rgba(27, 135, 91, 0.11);
+  --warning: #b36b00;
+  --warning-soft: rgba(179, 107, 0, 0.11);
+  --danger: #c53b3b;
+  --danger-soft: rgba(197, 59, 59, 0.1);
+
+  --java-color: #ad4d0b;
+  --java-soft: rgba(173, 77, 11, 0.11);
+  --agent-color: #6b3fa0;
+  --agent-soft: rgba(107, 63, 160, 0.11);
+  --intern-color: #0e7490;
+  --intern-soft: rgba(14, 116, 144, 0.1);
+  --autumn-color: #15735c;
+  --autumn-soft: rgba(21, 115, 92, 0.11);
+
+  --code-bg: #efe9de;
+  --code-border: rgba(38, 33, 27, 0.1);
+  --card-shadow: 0 1px 2px rgba(45, 35, 20, 0.05), 0 6px 16px rgba(45, 35, 20, 0.04);
+  --backdrop: rgba(38, 33, 27, 0.35);
+  --scrollbar-thumb: rgba(38, 33, 27, 0.18);
+  --scrollbar-thumb-hover: rgba(38, 33, 27, 0.3);
+}
+
+[data-theme='dark'] {
+  --canvas: #0f1219;
+  --sidebar: #131722;
+  --surface: #191e2b;
+  --surface-alt: #141925;
+  --surface-hover: #212838;
+
+  --text-primary: #e4e8f1;
+  --text-secondary: #a2adc2;
+  --text-muted: #707d96;
+
+  --border: rgba(228, 232, 241, 0.08);
+  --border-strong: rgba(228, 232, 241, 0.16);
+
+  --accent: #6c8cff;
+  --accent-hover: #829eff;
+  --accent-soft: rgba(108, 140, 255, 0.15);
+  --accent-border: rgba(108, 140, 255, 0.34);
+
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+
+  --java-color: #fb923c;
+  --java-soft: rgba(251, 146, 60, 0.14);
+  --agent-color: #c084fc;
+  --agent-soft: rgba(192, 132, 252, 0.14);
+  --intern-color: #38bdf8;
+  --intern-soft: rgba(56, 189, 248, 0.14);
+  --autumn-color: #2dd4bf;
+  --autumn-soft: rgba(45, 212, 191, 0.14);
+
+  --code-bg: #111622;
+  --code-border: rgba(228, 232, 241, 0.1);
+  --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --backdrop: rgba(5, 8, 14, 0.62);
+  --scrollbar-thumb: rgba(228, 232, 241, 0.16);
+  --scrollbar-thumb-hover: rgba(228, 232, 241, 0.3);
+}

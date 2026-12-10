@@ -1,0 +1,45 @@
+{
+  "name": "interview-radar",
+  "productName": "面经雷达",
+  "version": "1.0.0",
+  "description": "面向 Java 后端与 AI Agent 应用开发求职者的个人面经每日搜集与本地知识库整理桌面工具",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chauqaguno-design/interview-radar.git"
+  },
+  "license": "MIT",
+  "author": "chauqaguno-design",
+  "private": true,
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"node scripts/dev-electron.mjs\"",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:icon": "node scripts/generate-icon.mjs",
+    "build": "npm run build:icon && npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "pack": "npm run build && electron-builder --dir",
+    "dist:win": "npm run build && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.4",
+    "marked": "^15.0.7",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^35.0.2",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}

@@ -1,0 +1,37 @@
+appId: com.personal.mianjing-radar
+productName: 面经雷达
+copyright: Copyright © 2026 Personal
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/icon.ico
+  - assets/icon.png
+  - package.json
+  - node_modules/sql.js/dist/sql-wasm.wasm
+asar: true
+win:
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: "${productName}-Setup-${version}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 面经雷达
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: "${productName}-Portable-${version}.${ext}"
