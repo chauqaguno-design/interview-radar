@@ -91,6 +91,21 @@ export const DEFAULT_SUBSCRIPTIONS: KeywordSubscription[] = [
     platforms: ['nowcoder', 'xiaohongshu'],
     enabled: true,
   },
+  {
+    id: 'sub-ai-fullstack',
+    keyword: 'AI全栈 面经',
+    trackHint: 'Agent开发',
+    platforms: ['nowcoder', 'xiaohongshu'],
+    enabled: true,
+  },
+  {
+    id: 'sub-backend-general',
+    keyword: '后端开发 实习 面经',
+    trackHint: 'Java后端',
+    categoryHint: '实习',
+    platforms: ['nowcoder', 'xiaohongshu'],
+    enabled: true,
+  },
 ];
 
 export function createDefaultSettings(defaultOutputDir: string): AppSettings {

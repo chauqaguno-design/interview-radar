@@ -34,7 +34,9 @@ export interface NowcoderSearchOptions {
 }
 
 const NON_INTERVIEW_TITLE_AD =
-  /简历怎么写|简历真不能乱写|内推码|有偿|保过|辅导班|训练营|秋春招自述|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|提炼出\d+道|过滤了上百套|方法论|第一道坎|到底怎么选|到底啥关系|华为od|运维工程师|测试开发|测开|前端实习|前端开发|前端偏全栈|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
+  /简历怎么写|简历真不能乱写|内推码|有偿|保过|辅导班|训练营|秋春招自述|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|提炼出\d+道|过滤了上百套|方法论|第一道坎|到底怎么选|到底啥关系|华为od|运维工程师|测试开发|测开|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
+const PURE_FRONTEND_ONLY = /(?:前端开发|前端实习|web前端|前端一面|前端二面)/i;
+const TARGET_DEV_OVERRIDE = /(?:ai全栈|ai\s*全栈|agent|大模型应用|后端|服务端|java)/i;
 const INTERVIEW_TITLE_SIGNAL =
   /面经|凉经|一面|二面|三面|四面|终面|hr面|技术面|实习面|秋招面|校招面|面试|手撕|八股|拷打/i;
 
@@ -290,8 +292,11 @@ export async function searchNowcoder(
           }
         }
 
-        // Filter obvious resume/course ads before spending detail loads
-        if (!norm.hasInterviewExp && NON_INTERVIEW_TITLE_AD.test(norm.title)) {
+        // Filter obvious resume/course ads and off-track roles (keep Java/后端/Agent/AI全栈)
+        if (
+          NON_INTERVIEW_TITLE_AD.test(norm.title) ||
+          (PURE_FRONTEND_ONLY.test(norm.title) && !TARGET_DEV_OVERRIDE.test(norm.title))
+        ) {
           continue;
         }
         // Keep posts that either have NowCoder's official interviewExp badge OR interview signal

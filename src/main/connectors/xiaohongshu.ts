@@ -32,9 +32,11 @@ export interface XhsSearchOptions {
 }
 
 const XHS_SPAM_TITLE =
-  /卖课|训练营|辅导班|私信领取|资料领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|华为od|运维工程师|测试开发|测开|前端实习|前端开发|前端偏全栈|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
+  /卖课|训练营|辅导班|私信领取|资料领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|华为od|运维工程师|测试开发|测开|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
+const XHS_PURE_FRONTEND = /(?:前端开发|前端实习|web前端|前端一面|前端二面)/i;
+const XHS_TARGET_DEV = /(?:ai全栈|ai\s*全栈|agent|大模型应用|后端|服务端|java)/i;
 const XHS_INTERVIEW_SIGNAL =
-  /面经|凉经|一面|二面|三面|终面|hr面|技术面|实习|秋招|面试|八股|手撕|拷打|java|agent|后端|大模型应用|rag|mcp/i;
+  /面经|凉经|一面|二面|三面|终面|hr面|技术面|实习|秋招|面试|八股|手撕|拷打|java|agent|后端|全栈|大模型应用|rag|mcp/i;
 
 export function extractXhsUrl(input: string): string | null {
   const match = input.match(
@@ -258,7 +260,13 @@ export async function searchXiaohongshu(
       hasToken?: boolean;
     }>) {
       const title = (item.title || '').trim();
-      if (title && XHS_SPAM_TITLE.test(title)) continue;
+      if (
+        title &&
+        (XHS_SPAM_TITLE.test(title) ||
+          (XHS_PURE_FRONTEND.test(title) && !XHS_TARGET_DEV.test(title)))
+      ) {
+        continue;
+      }
       if (title && !XHS_INTERVIEW_SIGNAL.test(title)) continue;
 
       const parsedDate = normalizeXhsDateHint(item.publishHint);

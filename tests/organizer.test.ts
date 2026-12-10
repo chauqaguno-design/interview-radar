@@ -199,6 +199,27 @@ describe('organizer & URL extractors', () => {
       expect(r.isValidInterview).toBe(false);
     }
 
+    // AI全栈 & 通用后端开发 must PASS cleanly
+    const aiFullstack = heuristicOrganize({
+      platform: 'nowcoder',
+      postId: 'ok_aifs',
+      url: 'https://www.nowcoder.com/feed/main/detail/aifs',
+      title: '汇川技术 AI 全栈实习（含转正）面经',
+      content: '1. Redis 缓存穿透怎么解决？\n2. RAG 检索增强的切分策略和 Rerank 原理？\n3. SSE 流式输出并发连接怎么保活？',
+    });
+    expect(aiFullstack.isValidInterview).toBe(true);
+    expect([aiFullstack.track, ...aiFullstack.secondaryTracks]).toContain('Agent开发');
+
+    const generalBackend = heuristicOrganize({
+      platform: 'nowcoder',
+      postId: 'ok_be',
+      url: 'https://www.nowcoder.com/feed/main/detail/be',
+      title: '1207世纪鲲鹏后端一面凉经',
+      content: '1. MySQL 索引为什么用 B+ 树？\n2. TCP 四次挥手 TIME_WAIT 的作用？\n3. 手撕：LRU 缓存',
+    });
+    expect(generalBackend.isValidInterview).toBe(true);
+    expect(generalBackend.track).toBe('Java后端');
+
     // Project-only interview with 0 general bagu/coding questions must be rejected
     const projectOnly = sanitizeStructuredInterview(
       {

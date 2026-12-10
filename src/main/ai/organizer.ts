@@ -240,7 +240,9 @@ const DOMAIN_RULES: Array<{ domain: string; regex: RegExp; tag: string; isAgentD
 ];
 
 const SPAM_PATTERNS = /卖课|辅导班|训练营|私信领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|有没有人一起|含完整答案|建议收藏|高频考点汇总|高频面试题详解|高频题总结|提炼出\d+道|过滤了上百套/i;
-const OFF_TRACK_ROLE_PATTERNS = /运维工程师|测试开发|测开|前端开发|前端实习|前端偏全栈|客户端开发|游戏客户端|安卓开发|ios开发|数据开发|离线数仓|嵌入式软件|车载嵌入式|网安|信安|网络安全|产品经理|pe产品工程师|华为od/i;
+const OFF_TRACK_ROLE_PATTERNS = /运维工程师|测试开发|测开|客户端开发|游戏客户端|安卓开发|ios开发|数据开发|离线数仓|嵌入式软件|车载嵌入式|网安|信安|网络安全|产品经理|pe产品工程师|华为od/i;
+const PURE_FRONTEND_TITLE = /(?:前端开发|前端实习|web前端|前端一面|前端二面)/i;
+const AI_OR_BACKEND_TITLE = /(?:ai全栈|ai\s*全栈|agent|大模型应用|后端|服务端|java)/i;
 const PURE_ALGO_ROLE_PATTERNS = /大模型算法岗|nlp算法岗|评测算法岗|算法研究员|预训练|rlhf|grpo|dpo|ppo|sft微调|lora原理|qlora|手写attention|手撕attention|手写transformer|rope位置编码|deepspeed|megatron|zero优化|kv\s*cache显存推导|cuda算子|flash\s*attention推导/gi;
 const PROJECT_PATTERNS = /项目|实习经历|简历|毕设|你的系统|你们系统|你做的|负责的模块|项目中|上线后|实习期间|拷打项目|深挖项目/i;
 const ALGO_PATTERNS = /手撕|算法题|leetcode|力扣|链表|二叉树|动态规划|dp|滑动窗口|回溯|dfs|bfs|快排|堆排序|lru缓存|sql题|手写伪代码|手写/i;
@@ -352,11 +354,14 @@ export function heuristicOrganize(raw: RawPostInput): StructuredInterview {
     algorithms.length +
     scenarios.length;
 
-  // Reject non-target engineering roles (运维 / 测开 / 前端 / 客户端 / 数据开发 / 产品 / 华为OD)
-  if (OFF_TRACK_ROLE_PATTERNS.test(raw.title)) {
+  // Reject non-target roles (allow Java后端 / 通用后端 / Agent开发 / AI全栈)
+  if (
+    OFF_TRACK_ROLE_PATTERNS.test(raw.title) ||
+    (PURE_FRONTEND_TITLE.test(raw.title) && !AI_OR_BACKEND_TITLE.test(raw.title))
+  ) {
     return {
       isValidInterview: false,
-      rejectReason: '非目标岗位（仅收录 Java后端 / Agent应用开发岗）',
+      rejectReason: '非目标岗位（仅收录 Java/通用后端、Agent开发、AI全栈岗）',
       category: '待分类',
       track: '待分类',
       secondaryTracks: [],
@@ -463,8 +468,8 @@ export function heuristicOrganize(raw: RawPostInput): StructuredInterview {
 
   // Infer track & secondary track
   const titleHint = `${raw.title} ${raw.matchedKeyword || ''}`;
-  if (/agent|大模型应用|rag|智能体|ai应用|spring\s*ai|langgraph|langchain/i.test(titleHint)) agentScore += 2;
-  if (/java|后端|服务端|spring(?!\s*ai)/i.test(titleHint)) javaScore += 2;
+  if (/agent|大模型应用|rag|智能体|ai应用|ai全栈|ai\s*全栈|spring\s*ai|langgraph|langchain/i.test(titleHint)) agentScore += 2;
+  if (/java|后端|服务端|全栈|spring(?!\s*ai)/i.test(titleHint)) javaScore += 2;
 
   let track: TrackDirection = '待分类';
   const secondaryTracks: TrackDirection[] = [];
