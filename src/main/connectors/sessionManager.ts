@@ -135,13 +135,17 @@ export async function loadUrlWithTimeout(
   win: BrowserWindow,
   url: string,
   timeoutMs = 25_000,
-  retries = 1
+  retries = 1,
+  httpReferrer?: string
 ): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      const loadPromise = httpReferrer
+        ? win.loadURL(url, { httpReferrer })
+        : win.loadURL(url);
       await Promise.race([
-        win.loadURL(url),
+        loadPromise,
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error(`页面加载超时 (${timeoutMs / 1000}s): ${url}`)), timeoutMs)
         ),

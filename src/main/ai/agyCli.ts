@@ -288,7 +288,8 @@ export async function callAgyCli(params: {
 
     args.push('-p', promptText);
 
-    const res = await runProcess(executable, args, (timeoutSec + 15) * 1000, stageDir);
+    // Always use os.tmpdir() as cwd so Windows never locks stageDir with EBUSY on cleanup
+    const res = await runProcess(executable, args, (timeoutSec + 15) * 1000, os.tmpdir());
     if (res.code !== 0) {
       const errDetail = (res.stderr || res.stdout || '').trim().slice(0, 260);
       throw new Error(`Antigravity CLI 返回异常 (exit ${res.code})：${errDetail}`);
@@ -304,7 +305,11 @@ export async function callAgyCli(params: {
       usedVision: savedImages.length > 0,
     };
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+    } catch {
+      // Never fail a completed AI extraction due to transient Windows temp dir lock
+    }
   }
 }
 

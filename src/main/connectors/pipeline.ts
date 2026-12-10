@@ -23,7 +23,12 @@ import {
   fetchXiaohongshuNote,
   searchXiaohongshu,
 } from './xiaohongshu';
-import { PlatformAuthError, randomJitter } from './sessionManager';
+import {
+  createWorkerWindow,
+  PlatformAuthError,
+  randomJitter,
+} from './sessionManager';
+import type { BrowserWindow } from 'electron';
 import { DEMO_SAMPLES } from '../storage/demoSamples';
 
 export interface PipelineHooks {
@@ -179,6 +184,13 @@ export class CrawlPipeline {
 
     const xhsHalted = { stopped: false };
     const nowcoderHalted = { stopped: false };
+    let sharedXhsWin: BrowserWindow | null = null;
+    const getSharedXhsWin = () => {
+      if (!sharedXhsWin || sharedXhsWin.isDestroyed()) {
+        sharedXhsWin = createWorkerWindow('xiaohongshu');
+      }
+      return sharedXhsWin;
+    };
 
     try {
       if (params.queries.length === 0) {
@@ -256,11 +268,15 @@ export class CrawlPipeline {
               : `正在小红书搜索「${q.keyword}」…`,
           });
           try {
-            const list = await searchXiaohongshu(q.keyword, {
-              limit: params.maxPostsPerKeyword,
-              startDate: params.startDate,
-              endDate: params.endDate,
-            });
+            const list = await searchXiaohongshu(
+              q.keyword,
+              {
+                limit: params.maxPostsPerKeyword,
+                startDate: params.startDate,
+                endDate: params.endDate,
+              },
+              getSharedXhsWin()
+            );
             for (const item of list) {
               const key = `xiaohongshu:${item.postId}`;
               if (batchSeen.has(key)) continue;
@@ -285,7 +301,7 @@ export class CrawlPipeline {
               );
             }
           }
-          if (!this.cancelRequested) await randomJitter(2200, 3600);
+          if (!this.cancelRequested) await randomJitter(3200, 5000);
         }
       }
 
@@ -332,7 +348,7 @@ export class CrawlPipeline {
           raw =
             cand.platform === 'nowcoder'
               ? await fetchNowcoderPost(cand.url, cand.keyword)
-              : await fetchXiaohongshuNote(cand.url, cand.keyword);
+              : await fetchXiaohongshuNote(cand.url, cand.keyword, getSharedXhsWin());
           if (cand.topicTags && cand.topicTags.length > 0) {
             raw.topicTags = Array.from(new Set([...(raw.topicTags || []), ...cand.topicTags]));
           }
@@ -379,6 +395,10 @@ export class CrawlPipeline {
           if (organized.structured.track === '待分类' && cand.trackHint !== '待分类') {
             organized.structured.track = cand.trackHint;
           }
+          // Never allow secondaryTracks to duplicate primary track
+          organized.structured.secondaryTracks = organized.structured.secondaryTracks.filter(
+            (t) => t !== '待分类' && t !== organized.structured.track
+          );
 
           if (!organized.structured.isValidInterview) {
             run.filteredCount += 1;
@@ -402,7 +422,13 @@ export class CrawlPipeline {
           );
         }
 
-        if (!this.cancelRequested) await randomJitter(1800, 3200);
+        if (!this.cancelRequested) {
+          if (cand.platform === 'xiaohongshu') {
+            await randomJitter(4500, 7200);
+          } else {
+            await randomJitter(1600, 2800);
+          }
+        }
       }
 
       if (this.cancelRequested) {
@@ -439,6 +465,9 @@ export class CrawlPipeline {
       this.emit({ runId, stage: 'error', message: `任务异常：${run.errorMessage}` });
       return run;
     } finally {
+      if (sharedXhsWin && !sharedXhsWin.isDestroyed()) {
+        sharedXhsWin.destroy();
+      }
       this.running = false;
       this.cancelRequested = false;
     }

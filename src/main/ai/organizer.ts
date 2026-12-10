@@ -85,11 +85,10 @@ export function sanitizeStructuredInterview(
   const notes = cleanStringArray(rawObj.notes, 4);
   const tags = cleanStringArray(rawObj.tags, 10);
 
-  const totalQuestions =
+  const generalQuestions =
     baguSections.reduce((sum, s) => sum + s.questions.length, 0) +
     algorithms.length +
-    scenarios.length +
-    projectQuestions.length;
+    scenarios.length;
 
   const track = normalizeTrack(String(rawObj.track || ''));
   const secondaryTracks = Array.isArray(rawObj.secondaryTracks)
@@ -101,14 +100,17 @@ export function sanitizeStructuredInterview(
   const publishDateRaw = String(rawObj.publishDate || '').trim();
   const publishDate = /^\d{4}-\d{2}-\d{2}$/.test(publishDateRaw) ? publishDateRaw : fallbackDate;
 
+  const isEmptyGeneral = generalQuestions === 0;
+
   return {
-    isValidInterview: isValid && totalQuestions > 0,
-    rejectReason:
-      !isValid
-        ? String(rawObj.rejectReason || '非有效面经（无实质面试题或水贴）')
-        : totalQuestions === 0
-          ? '未提取到具体面试题目'
-          : undefined,
+    isValidInterview: isValid && !isEmptyGeneral,
+    rejectReason: !isValid
+      ? String(rawObj.rejectReason || '非有效面经（非目标岗位/非一手面经/水贴）')
+      : isEmptyGeneral
+        ? projectQuestions.length > 0
+          ? '仅包含原作者个人项目拷打，无通用八股或手撕题'
+          : '未提取到具体面试题目'
+        : undefined,
     category: normalizeCategory(String(rawObj.category || '')),
     track,
     secondaryTracks: Array.from(new Set(secondaryTracks)),
@@ -214,8 +216,9 @@ const DOMAIN_RULES: Array<{ domain: string; regex: RegExp; tag: string; isAgentD
   { domain: '分布式与高并发基础', regex: /分布式|cap|base|raft|paxos|一致性哈希|分布式事务|seata|tcc|雪花算法/i, tag: '分布式' },
 ];
 
-const SPAM_PATTERNS = /卖课|辅导班|训练营|私信领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|有没有人一起/i;
-const PURE_ALGO_ROLE_PATTERNS = /大模型算法岗|nlp算法岗|算法研究员|预训练|rlhf|grpo|dpo|ppo|sft微调|lora原理|qlora|手写attention|手撕attention|手写transformer|rope位置编码|deepspeed|megatron|zero优化|kv\s*cache显存推导|cuda算子|flash\s*attention推导/gi;
+const SPAM_PATTERNS = /卖课|辅导班|训练营|私信领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|有没有人一起|含完整答案|建议收藏|高频考点汇总|高频面试题详解|高频题总结|提炼出\d+道|过滤了上百套/i;
+const OFF_TRACK_ROLE_PATTERNS = /运维工程师|测试开发|测开|前端开发|前端实习|前端偏全栈|客户端开发|游戏客户端|安卓开发|ios开发|数据开发|离线数仓|嵌入式软件|车载嵌入式|网安|信安|网络安全|产品经理|pe产品工程师|华为od/i;
+const PURE_ALGO_ROLE_PATTERNS = /大模型算法岗|nlp算法岗|评测算法岗|算法研究员|预训练|rlhf|grpo|dpo|ppo|sft微调|lora原理|qlora|手写attention|手撕attention|手写transformer|rope位置编码|deepspeed|megatron|zero优化|kv\s*cache显存推导|cuda算子|flash\s*attention推导/gi;
 const PROJECT_PATTERNS = /项目|实习经历|简历|毕设|你的系统|你们系统|你做的|负责的模块|项目中|上线后|实习期间|拷打项目|深挖项目/i;
 const ALGO_PATTERNS = /手撕|算法题|leetcode|力扣|链表|二叉树|动态规划|dp|滑动窗口|回溯|dfs|bfs|快排|堆排序|lru缓存|sql题|手写伪代码|手写/i;
 const SCENARIO_PATTERNS = /场景题|系统设计|如何设计|怎么设计|设计一个|高并发|秒杀|抢红包|短链|排行榜|限流器/i;
@@ -321,18 +324,62 @@ export function heuristicOrganize(raw: RawPostInput): StructuredInterview {
     }
   }
 
-  const totalQuestions =
+  const generalQuestions =
     Array.from(sectionMap.values()).reduce((s, arr) => s + arr.length, 0) +
     algorithms.length +
-    scenarios.length +
-    projectQuestions.length;
+    scenarios.length;
 
-  if (totalQuestions === 0 || (SPAM_PATTERNS.test(combinedText) && totalQuestions < 2)) {
+  // Reject non-target engineering roles (运维 / 测开 / 前端 / 客户端 / 数据开发 / 产品 / 华为OD)
+  if (OFF_TRACK_ROLE_PATTERNS.test(raw.title)) {
+    return {
+      isValidInterview: false,
+      rejectReason: '非目标岗位（仅收录 Java后端 / Agent应用开发岗）',
+      category: '待分类',
+      track: '待分类',
+      secondaryTracks: [],
+      company: '未知公司',
+      department: '',
+      role: '非目标岗位',
+      round: '面经',
+      publishDate: fallbackDate,
+      tags: [],
+      baguSections: [],
+      algorithms: [],
+      scenarios: [],
+      projectQuestions: [],
+      notes: [],
+    };
+  }
+
+  if (SPAM_PATTERNS.test(raw.title)) {
+    return {
+      isValidInterview: false,
+      rejectReason: '非一手真实面经（水贴/题库合集/引流软文）',
+      category: '待分类',
+      track: '待分类',
+      secondaryTracks: [],
+      company: '未知公司',
+      department: '',
+      role: '未知岗位',
+      round: '面经',
+      publishDate: fallbackDate,
+      tags: [],
+      baguSections: [],
+      algorithms: [],
+      scenarios: [],
+      projectQuestions: [],
+      notes: [],
+    };
+  }
+
+  if (generalQuestions === 0 || (SPAM_PATTERNS.test(combinedText) && generalQuestions < 2)) {
     return {
       isValidInterview: false,
       rejectReason: SPAM_PATTERNS.test(combinedText)
-        ? '识别为水贴/广告/求捞贴'
-        : '未识别出具体面试问题',
+        ? '识别为水贴/广告/题库合集'
+        : projectQuestions.length > 0
+          ? '仅包含原作者个人项目拷打，无通用八股或手撕题'
+          : '未识别出具体面试问题',
       category: '待分类',
       track: '待分类',
       secondaryTracks: [],

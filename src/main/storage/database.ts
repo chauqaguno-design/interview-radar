@@ -299,7 +299,9 @@ export class LocalDatabase {
       rawTitle: String(row.raw_title),
       category: String(row.category) as InterviewRecord['category'],
       track: String(row.track) as InterviewRecord['track'],
-      secondaryTracks: JSON.parse(String(row.secondary_tracks_json || '[]')),
+      secondaryTracks: (JSON.parse(String(row.secondary_tracks_json || '[]')) as InterviewRecord['secondaryTracks']).filter(
+        (t) => t !== '待分类' && t !== String(row.track)
+      ),
       company: String(row.company),
       department: String(row.department || ''),
       role: String(row.role),

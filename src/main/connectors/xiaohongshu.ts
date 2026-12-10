@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { BrowserWindow } from 'electron';
 import type { RawPostInput } from '../../shared/types';
 import {
   formatLocalYmd,
@@ -31,7 +32,7 @@ export interface XhsSearchOptions {
 }
 
 const XHS_SPAM_TITLE =
-  /卖课|训练营|辅导班|私信领取|资料领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比/i;
+  /卖课|训练营|辅导班|私信领取|资料领取|加微信|有偿|保过|内推码|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|华为od|运维工程师|测试开发|测开|前端实习|前端开发|前端偏全栈|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
 const XHS_INTERVIEW_SIGNAL =
   /面经|凉经|一面|二面|三面|终面|hr面|技术面|实习|秋招|面试|八股|手撕|拷打|java|agent|后端|大模型应用|rag|mcp/i;
 
@@ -72,12 +73,13 @@ export function extractHashtagsFromText(text: string): string[] {
 
 export async function searchXiaohongshu(
   keyword: string,
-  limitOrOptions: number | XhsSearchOptions = 6
+  limitOrOptions: number | XhsSearchOptions = 6,
+  sharedWin?: BrowserWindow
 ): Promise<XhsSearchCandidate[]> {
   const opts: XhsSearchOptions =
     typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions;
   const limit = opts.limit ?? 6;
-  const maxScrolls = Math.min(6, opts.maxScrolls ?? (opts.startDate ? 5 : 2));
+  const maxScrolls = Math.min(4, opts.maxScrolls ?? (opts.startDate ? 3 : 1));
 
   const auth = await getPlatformAuthStatus('xiaohongshu');
   if (!auth.loggedIn) {
@@ -88,11 +90,12 @@ export async function searchXiaohongshu(
     );
   }
 
-  const win = createWorkerWindow('xiaohongshu');
+  const ownsWindow = !sharedWin || sharedWin.isDestroyed();
+  const win = ownsWindow ? createWorkerWindow('xiaohongshu') : sharedWin!;
   try {
     const searchUrl = `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(keyword)}&source=web_search_result_notes`;
-    await loadUrlWithTimeout(win, searchUrl, 28_000);
-    await sleep(3000);
+    await loadUrlWithTimeout(win, searchUrl, 28_000, 1, 'https://www.xiaohongshu.com/explore');
+    await sleep(3200);
 
     const result = await win.webContents.executeJavaScript(`
       (async () => {
@@ -278,18 +281,26 @@ export async function searchXiaohongshu(
 
     return candidates;
   } finally {
-    if (!win.isDestroyed()) win.destroy();
+    if (ownsWindow && !win.isDestroyed()) win.destroy();
   }
 }
 
 export async function fetchXiaohongshuNote(
   url: string,
-  matchedKeyword?: string
+  matchedKeyword?: string,
+  sharedWin?: BrowserWindow
 ): Promise<RawPostInput> {
-  const win = createWorkerWindow('xiaohongshu');
+  const ownsWindow = !sharedWin || sharedWin.isDestroyed();
+  const win = ownsWindow ? createWorkerWindow('xiaohongshu') : sharedWin!;
   try {
-    await loadUrlWithTimeout(win, url, 28_000);
-    await sleep(3000);
+    await loadUrlWithTimeout(
+      win,
+      url,
+      28_000,
+      1,
+      'https://www.xiaohongshu.com/search_result?source=web_search_result_notes'
+    );
+    await sleep(3200);
 
     const extracted = await win.webContents.executeJavaScript(`
       (() => {
@@ -439,6 +450,6 @@ export async function fetchXiaohongshuNote(
       matchedKeyword,
     };
   } finally {
-    if (!win.isDestroyed()) win.destroy();
+    if (ownsWindow && !win.isDestroyed()) win.destroy();
   }
 }

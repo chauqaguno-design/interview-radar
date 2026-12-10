@@ -178,4 +178,47 @@ describe('organizer & URL extractors', () => {
       'Java实习',
     ]);
   });
+
+  it('rejects off-track roles, compilation/SEO posts, project-only posts, and avoids company false positives', () => {
+    const offTrackTitles = [
+      '商米 27届校招 运维工程师 一二面面经（已挂）',
+      '腾讯WXG前端实习一面',
+      '华勤技术 测试开发 一面凉经',
+      '小红书 PE产品工程师 实习面经-广告业务平台',
+      '华为OD Python面经｜机考＋技术面高频考点，建议收藏！',
+      'Java后端与Agent开发50道高频面试题详解！（含完整答案）',
+    ];
+    for (const title of offTrackTitles) {
+      const r = heuristicOrganize({
+        platform: 'nowcoder',
+        postId: 'off_' + title.slice(0, 6),
+        url: 'https://www.nowcoder.com/discuss/1',
+        title,
+        content: '1. Redis 持久化 RDB 和 AOF 区别？\n2. MySQL MVCC 原理？\n3. RAG 召回怎么优化？',
+      });
+      expect(r.isValidInterview).toBe(false);
+    }
+
+    // Project-only interview with 0 general bagu/coding questions must be rejected
+    const projectOnly = sanitizeStructuredInterview(
+      {
+        isValidInterview: true,
+        category: '秋招',
+        track: 'Java后端',
+        company: '中移在线',
+        baguSections: [],
+        algorithms: [],
+        scenarios: [],
+        projectQuestions: ['介绍你实习项目里的订单表设计', '为什么你项目里用了定时任务'],
+      },
+      '2026-12-10'
+    );
+    expect(projectOnly.isValidInterview).toBe(false);
+    expect(projectOnly.rejectReason).toContain('个人项目');
+
+    // No false-positive company hits on Java NIO / JD / 理想情况 / 联想到
+    expect(inferCompanyFromText('1. Java NIO 和 epoll 多路复用原理？')).toBe('未知公司');
+    expect(inferCompanyFromText('反问：JD 上写的数据中台是什么意思？')).toBe('未知公司');
+    expect(inferCompanyFromText('理想情况下缓存命中率应该很高，由此联想到热点 Key')).toBe('未知公司');
+  });
 });

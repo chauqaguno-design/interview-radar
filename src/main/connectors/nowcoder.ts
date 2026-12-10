@@ -34,7 +34,7 @@ export interface NowcoderSearchOptions {
 }
 
 const NON_INTERVIEW_TITLE_AD =
-  /简历怎么写|简历真不能乱写|内推码|有偿|保过|辅导班|训练营|秋春招自述|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比/i;
+  /简历怎么写|简历真不能乱写|内推码|有偿|保过|辅导班|训练营|秋春招自述|求捞|许愿oc|接好运|还愿|offer选择|offer对比|薪资对比|含完整答案|建议收藏|高频考点|高频题总结|高频面试题|提炼出\d+道|过滤了上百套|方法论|第一道坎|到底怎么选|到底啥关系|华为od|运维工程师|测试开发|测开|前端实习|前端开发|前端偏全栈|客户端开发|游戏客户端|数据开发|离线数仓|嵌入式|网安|信安|产品经理|pe产品工程师|算法岗/i;
 const INTERVIEW_TITLE_SIGNAL =
   /面经|凉经|一面|二面|三面|四面|终面|hr面|技术面|实习面|秋招面|校招面|面试|手撕|八股|拷打/i;
 
@@ -405,6 +405,7 @@ export async function fetchNowcoderPost(
         }
 
         // Strategy 1 (Primary & Exact): window.__INITIAL_STATE__.prefetchData[*].ssrCommonData.contentData
+        let usedSsr = false;
         try {
           const pd = window.__INITIAL_STATE__?.prefetchData || {};
           for (const val of Object.values(pd)) {
@@ -412,6 +413,7 @@ export async function fetchNowcoderPost(
             const cd = ssr?.contentData;
             if (!cd || typeof cd !== 'object') continue;
 
+            usedSsr = true;
             title = String(cd.title || cd.newTitle || '').trim();
             author = String(cd.userBrief?.nickname || '').trim();
             publishDate = String(cd.createdAt || cd.createTime || cd.editTime || cd.showTime || '');
@@ -446,7 +448,8 @@ export async function fetchNowcoderPost(
           }
         } catch (e) {}
 
-        // Strategy 2: Clean DOM extraction (NEVER match generic [class*="title"] navbar!)
+        // Strategy 2: Clean DOM extraction ONLY when SSR data wasn't available
+        // (NEVER scan sidebar/comments .el-main enterprise links when SSR succeeded!)
         if (!title) {
           const h1 = document.querySelector('main h1, article h1, h1');
           const h1Text = (h1?.textContent || '').trim();
@@ -457,18 +460,19 @@ export async function fetchNowcoderPost(
           title = (h1Text.length >= 3 ? h1Text : ogTitle || docTitle).trim();
         }
 
-        // Also scan DOM for official enterprise/topic links inside main article
-        const mainRoot = document.querySelector('main, .el-main') || document.body;
-        const domSubjectLinks = Array.from(
-          mainRoot.querySelectorAll('a[href*="/enterprise/"], a[nc-subject-type="2"], a[href*="/creation/subject/"]')
-        );
-        for (const a of domSubjectLinks.slice(0, 15)) {
-          const t = (a.textContent || '').replace(/^#+|#+$/g, '').trim();
-          if (!t || t.length > 24) continue;
-          if ((a.getAttribute('href') || '').includes('/enterprise/') || a.getAttribute('nc-subject-type') === '2') {
-            if (!companyHints.includes(t)) companyHints.push(t);
+        const mainRoot = document.querySelector('article, .nc-slate-editor-content, .nc-post-content') || document.body;
+        if (!usedSsr) {
+          const domSubjectLinks = Array.from(
+            mainRoot.querySelectorAll('a[href*="/enterprise/"], a[nc-subject-type="2"], a[href*="/creation/subject/"]')
+          );
+          for (const a of domSubjectLinks.slice(0, 10)) {
+            const t = (a.textContent || '').replace(/^#+|#+$/g, '').trim();
+            if (!t || t.length > 24) continue;
+            if ((a.getAttribute('href') || '').includes('/enterprise/') || a.getAttribute('nc-subject-type') === '2') {
+              if (!companyHints.includes(t)) companyHints.push(t);
+            }
+            if (!topicTags.includes(t)) topicTags.push(t);
           }
-          if (!topicTags.includes(t)) topicTags.push(t);
         }
 
         if (!content || content.length < 30) {
