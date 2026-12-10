@@ -12,7 +12,11 @@ import type {
 import { isDateInRange } from '../../shared/dateRange';
 import { LocalDatabase } from '../storage/database';
 import { writeInterviewMarkdownFile } from '../storage/markdownWriter';
-import { organizeRawPost } from '../ai/organizer';
+import {
+  batchTriageCandidates,
+  organizeRawPost,
+  organizeRawPostsBatch,
+} from '../ai/organizer';
 import {
   extractNowcoderUrl,
   fetchNowcoderPost,
@@ -206,6 +210,8 @@ export class CrawlPipeline {
         trackHint: TrackDirection;
         categoryHint?: RecruitmentCategory;
         topicTags?: string[];
+        snippet?: string;
+        publishDate?: string;
       }> = [];
       const batchSeen = new Set<string>();
 
@@ -241,6 +247,8 @@ export class CrawlPipeline {
                 trackHint: q.trackHint,
                 categoryHint: q.categoryHint,
                 topicTags: item.topicTags,
+                snippet: item.snippet,
+                publishDate: item.publishDate,
               });
             }
           } catch (err) {
@@ -289,6 +297,7 @@ export class CrawlPipeline {
                 keyword: q.keyword,
                 trackHint: q.trackHint,
                 categoryHint: q.categoryHint,
+                publishDate: item.publishDate,
               });
             }
           } catch (err) {
@@ -317,9 +326,118 @@ export class CrawlPipeline {
         if (i < xhsQueue.length) orderedCandidates.push(xhsQueue[i]);
       }
 
-      // Phase 2: Deduplicate, fetch details, verify date range, organize, save .md
-      let idx = 0;
+      // Phase 2A: Deduplicate first, then run Stage A Fast Batch Pre-Fetch Triage (15 posts/call!)
+      const unseenCandidates: typeof orderedCandidates = [];
       for (const cand of orderedCandidates) {
+        if (this.db.hasSeenPost(cand.platform, cand.postId)) {
+          run.duplicateCount += 1;
+        } else {
+          unseenCandidates.push(cand);
+        }
+      }
+
+      const survivorCandidates: typeof orderedCandidates = [];
+      if (unseenCandidates.length > 0 && !this.cancelRequested) {
+        this.emit({
+          runId,
+          stage: 'organizing',
+          message: `正在批量快筛 ${unseenCandidates.length} 条新候选帖子（每批 15 篇加速判断）…`,
+        });
+
+        const triageInputs = unseenCandidates.map((c) => ({
+          key: `${c.platform}:${c.postId}`,
+          platform: c.platform,
+          title: c.title,
+          snippet: c.snippet,
+          topicTags: c.topicTags,
+          publishDate: c.publishDate,
+        }));
+
+        const decisions = await batchTriageCandidates(triageInputs, settings, 15);
+        for (const cand of unseenCandidates) {
+          const key = `${cand.platform}:${cand.postId}`;
+          const dec = decisions.get(key);
+          if (dec && !dec.keep) {
+            run.filteredCount += 1;
+            this.db.markPostSeen(
+              cand.platform,
+              cand.postId,
+              'filtered',
+              `[批量快筛] ${dec.reason || '非目标岗位或非一手面经'}`
+            );
+          } else {
+            survivorCandidates.push(cand);
+          }
+        }
+
+        const triageFiltered = unseenCandidates.length - survivorCandidates.length;
+        this.emit({
+          runId,
+          stage: 'organizing',
+          message: `批量快筛完成：保留 ${survivorCandidates.length} 篇高价值候选，直接拦截 ${triageFiltered} 篇杂帖`,
+        });
+      }
+
+      // Phase 2B: Fetch details in mini-waves and batch-organize 4-5 pure-text posts at once!
+      type PendingFetched = {
+        raw: RawPostInput;
+        cand: (typeof survivorCandidates)[number];
+      };
+      const pendingTextWave: PendingFetched[] = [];
+
+      const flushWave = async (wave: PendingFetched[], label: string) => {
+        if (wave.length === 0) return;
+        this.emit({
+          runId,
+          stage: 'organizing',
+          message: label,
+        });
+        try {
+          const batchMap = await organizeRawPostsBatch(
+            wave.map((w) => w.raw),
+            settings
+          );
+          for (const item of wave) {
+            const key = `${item.raw.platform}:${item.raw.postId}`;
+            const organized = batchMap.get(key);
+            if (!organized) continue;
+
+            if (organized.structured.category === '待分类' && item.cand.categoryHint) {
+              organized.structured.category = item.cand.categoryHint;
+            }
+            if (organized.structured.track === '待分类' && item.cand.trackHint !== '待分类') {
+              organized.structured.track = item.cand.trackHint;
+            }
+            organized.structured.secondaryTracks = organized.structured.secondaryTracks.filter(
+              (t) => t !== '待分类' && t !== organized.structured.track
+            );
+
+            if (!organized.structured.isValidInterview) {
+              run.filteredCount += 1;
+              this.db.markPostSeen(
+                item.raw.platform,
+                item.raw.postId,
+                'filtered',
+                organized.structured.rejectReason || '非有效面经'
+              );
+            } else {
+              this.persistStructuredRecord({
+                raw: item.raw,
+                structured: organized.structured,
+                organizerMode: organized.mode,
+              });
+              run.savedCount += 1;
+            }
+          }
+        } catch (err) {
+          run.warnings.push(
+            `批量整理面经失败：${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      };
+
+      let idx = 0;
+      for (const cand of survivorCandidates) {
         if (this.cancelRequested) break;
         idx += 1;
         if (
@@ -329,18 +447,13 @@ export class CrawlPipeline {
           continue;
         }
 
-        if (this.db.hasSeenPost(cand.platform, cand.postId)) {
-          run.duplicateCount += 1;
-          continue;
-        }
-
         this.emit({
           runId,
           stage: 'fetching',
           platform: cand.platform,
           current: idx,
-          total: candidates.length,
-          message: `拉取正文 (${idx}/${candidates.length})：${cand.title.slice(0, 32)}`,
+          total: survivorCandidates.length,
+          message: `拉取正文 (${idx}/${survivorCandidates.length})：${cand.title.slice(0, 32)}`,
         });
 
         let raw: RawPostInput;
@@ -370,7 +483,7 @@ export class CrawlPipeline {
 
         if (this.cancelRequested) break;
 
-        // Date-range check BEFORE calling AI/CLI so out-of-window posts don't waste quota
+        // Date-range check BEFORE spending AI quota
         if (params.startDate || params.endDate) {
           if (!isDateInRange(raw.publishDate, params.startDate, params.endDate)) {
             run.filteredCount += 1;
@@ -378,57 +491,44 @@ export class CrawlPipeline {
           }
         }
 
-        this.emit({
-          runId,
-          stage: 'organizing',
-          platform: cand.platform,
-          current: idx,
-          total: candidates.length,
-          message: `整理拆分八股与项目题 (${idx}/${candidates.length})…`,
-        });
-
-        try {
-          const organized = await organizeRawPost(raw, settings);
-          if (organized.structured.category === '待分类' && cand.categoryHint) {
-            organized.structured.category = cand.categoryHint;
-          }
-          if (organized.structured.track === '待分类' && cand.trackHint !== '待分类') {
-            organized.structured.track = cand.trackHint;
-          }
-          // Never allow secondaryTracks to duplicate primary track
-          organized.structured.secondaryTracks = organized.structured.secondaryTracks.filter(
-            (t) => t !== '待分类' && t !== organized.structured.track
+        const hasImages = Boolean(raw.imageDataUrls && raw.imageDataUrls.length > 0);
+        if (hasImages) {
+          // Image-bearing posts (XHS screenshots) go through dedicated multimodal extraction
+          await flushWave(
+            [{ raw, cand }],
+            `正在识图并整理 (${idx}/${survivorCandidates.length})：${raw.title.slice(0, 24)}…`
           );
-
-          if (!organized.structured.isValidInterview) {
-            run.filteredCount += 1;
-            this.db.markPostSeen(
-              raw.platform,
-              raw.postId,
-              'filtered',
-              organized.structured.rejectReason || '非有效面经'
+        } else {
+          pendingTextWave.push({ raw, cand });
+          const waveChars = pendingTextWave.reduce(
+            (sum, w) => sum + w.raw.content.length + w.raw.title.length,
+            0
+          );
+          if (pendingTextWave.length >= 5 || waveChars >= 8500) {
+            const batchToRun = pendingTextWave.splice(0, pendingTextWave.length);
+            await flushWave(
+              batchToRun,
+              `正在批量 AI 整理 ${batchToRun.length} 篇面经（进度 ${idx}/${survivorCandidates.length}，打包加速中）…`
             );
-          } else {
-            this.persistStructuredRecord({
-              raw,
-              structured: organized.structured,
-              organizerMode: organized.mode,
-            });
-            run.savedCount += 1;
           }
-        } catch (err) {
-          run.warnings.push(
-            `整理面经失败 (${raw.title.slice(0, 20)})：${err instanceof Error ? err.message : String(err)}`
-          );
         }
 
         if (!this.cancelRequested) {
           if (cand.platform === 'xiaohongshu') {
             await randomJitter(4500, 7200);
           } else {
-            await randomJitter(1600, 2800);
+            await randomJitter(1400, 2400);
           }
         }
+      }
+
+      // Flush any remaining fetched pure-text posts cleanly (even if stopped early!)
+      if (pendingTextWave.length > 0) {
+        const tail = pendingTextWave.splice(0, pendingTextWave.length);
+        await flushWave(
+          tail,
+          `正在批量 AI 整理剩余 ${tail.length} 篇面经…`
+        );
       }
 
       if (this.cancelRequested) {

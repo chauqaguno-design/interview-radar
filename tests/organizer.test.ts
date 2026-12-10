@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  chunkPostsForBatchExtraction,
   extractJsonFromText,
   heuristicOrganize,
+  parseBatchTriageResponse,
   sanitizeStructuredInterview,
 } from '../src/main/ai/organizer';
 import {
@@ -288,5 +290,37 @@ describe('organizer & URL extractors', () => {
     );
     expect(megaDump.isValidInterview).toBe(false);
     expect(megaDump.rejectReason).toContain('题库汇总');
+  });
+
+  it('parses batch triage decisions safely and chunks posts by count and char budget', () => {
+    const candidates = [
+      { key: 'nc:1', platform: 'nowcoder' as const, title: '字节Java一面' },
+      { key: 'nc:2', platform: 'nowcoder' as const, title: '商米运维一面' },
+      { key: 'xhs:3', platform: 'xiaohongshu' as const, title: '阿里Agent面经' },
+    ];
+    const map = parseBatchTriageResponse(
+      JSON.stringify({
+        decisions: [
+          { key: 'nc:1', keep: true, reason: '目标岗位一手面经' },
+          { key: 'nc:2', keep: false, reason: '非目标运维岗' },
+        ],
+      }),
+      candidates
+    );
+    expect(map.get('nc:1')?.keep).toBe(true);
+    expect(map.get('nc:2')?.keep).toBe(false);
+    // Omitted candidate defaults to keep:true so valid XHS notes are never silently dropped
+    expect(map.get('xhs:3')?.keep).toBe(true);
+
+    const posts = Array.from({ length: 7 }, (_, i) => ({
+      platform: 'nowcoder' as const,
+      postId: `p${i}`,
+      url: '',
+      title: `面经 ${i}`,
+      content: 'A'.repeat(2400),
+    }));
+    const chunks = chunkPostsForBatchExtraction(posts, 5, 6000);
+    expect(chunks.length).toBe(4); // 2 + 2 + 2 + 1 under 6000 char budget
+    expect(chunks.flat().length).toBe(7);
   });
 });

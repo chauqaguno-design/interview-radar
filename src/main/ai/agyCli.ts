@@ -256,7 +256,8 @@ export async function callAgyCli(params: {
     }
 
     let promptText: string;
-    const isShortTextOnly = savedImages.length === 0 && params.userContent.length <= 6500;
+    // Windows CreateProcess supports up to 32,767 chars; keep <=12k userContent on 1-turn zero-tool fast path
+    const isShortTextOnly = savedImages.length === 0 && params.userContent.length <= 12000;
 
     if (isShortTextOnly) {
       // Fast 1-turn path with zero file-tool overhead

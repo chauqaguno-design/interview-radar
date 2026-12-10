@@ -14,6 +14,9 @@ import {
   normalizeTrack,
 } from '../../shared/taxonomy';
 import {
+  BATCH_TRIAGE_SYSTEM_PROMPT,
+  buildBatchExtractionPrompt,
+  buildBatchTriagePrompt,
   buildUserExtractionPrompt,
   INTERVIEW_ORGANIZER_SYSTEM_PROMPT,
   VISION_TRANSCRIBE_PROMPT,
@@ -662,4 +665,310 @@ export async function organizeRawPost(
     mode: 'llm',
     usedVision,
   };
+}
+
+// ---------- Stage A: Fast Batch Pre-Fetch Triage (10-15 candidates per call) ----------
+
+export interface TriageCandidateInput {
+  key: string;
+  platform: 'nowcoder' | 'xiaohongshu';
+  title: string;
+  snippet?: string;
+  topicTags?: string[];
+  publishDate?: string;
+}
+
+export interface TriageDecision {
+  key: string;
+  keep: boolean;
+  reason: string;
+}
+
+export function parseBatchTriageResponse(
+  rawText: string,
+  candidates: TriageCandidateInput[]
+): Map<string, TriageDecision> {
+  const map = new Map<string, TriageDecision>();
+  const parsed = extractJsonFromText(rawText);
+  const arr = Array.isArray(parsed.decisions)
+    ? parsed.decisions
+    : Array.isArray(parsed.results)
+      ? parsed.results
+      : [];
+
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const key = String(rec.key || '').trim();
+    if (!key) continue;
+    map.set(key, {
+      key,
+      keep: rec.keep !== false,
+      reason: String(rec.reason || '').trim(),
+    });
+  }
+
+  // Default to keep:true for any candidate omitted by model so we never silently drop valid notes
+  for (const c of candidates) {
+    if (!map.has(c.key)) {
+      map.set(c.key, { key: c.key, keep: true, reason: '默认保留待详情核验' });
+    }
+  }
+  return map;
+}
+
+function heuristicTriage(candidates: TriageCandidateInput[]): Map<string, TriageDecision> {
+  const map = new Map<string, TriageDecision>();
+  for (const c of candidates) {
+    const title = c.title || '';
+    if (
+      OFF_TRACK_ROLE_PATTERNS.test(title) ||
+      (PURE_FRONTEND_TITLE.test(title) && !AI_OR_BACKEND_TITLE.test(title))
+    ) {
+      map.set(c.key, { key: c.key, keep: false, reason: '非目标岗位' });
+    } else if (SPAM_PATTERNS.test(title)) {
+      map.set(c.key, { key: c.key, keep: false, reason: '非一手面经/题库合集' });
+    } else {
+      map.set(c.key, { key: c.key, keep: true, reason: '初筛通过' });
+    }
+  }
+  return map;
+}
+
+export async function batchTriageCandidates(
+  candidates: TriageCandidateInput[],
+  settings: AppSettings,
+  chunkSize = 15
+): Promise<Map<string, TriageDecision>> {
+  const allDecisions = new Map<string, TriageDecision>();
+  if (candidates.length === 0) return allDecisions;
+
+  const useAgy =
+    settings.aiEngine === 'agy-cli' && Boolean(resolveAgyExecutable(settings.agyCli.executablePath));
+  const useOpenAI =
+    !useAgy &&
+    Boolean(
+      settings.textModel.apiKey.trim() &&
+        settings.textModel.baseUrl.trim() &&
+        settings.textModel.model.trim()
+    );
+
+  if (!useAgy && !useOpenAI) {
+    return heuristicTriage(candidates);
+  }
+
+  for (let i = 0; i < candidates.length; i += chunkSize) {
+    const chunk = candidates.slice(i, i + chunkSize);
+    const userPrompt = buildBatchTriagePrompt(
+      chunk.map((c) => ({
+        key: c.key,
+        platform: c.platform === 'nowcoder' ? '牛客网' : '小红书',
+        title: c.title,
+        snippet: c.snippet,
+        topicTags: c.topicTags,
+        publishDate: c.publishDate,
+      }))
+    );
+
+    try {
+      let rawResponse: string;
+      if (useAgy) {
+        const res = await callAgyCli({
+          config: { ...settings.agyCli, effort: 'low', enableVision: false },
+          systemPrompt: BATCH_TRIAGE_SYSTEM_PROMPT,
+          userContent: userPrompt,
+          timeoutMs: 90_000,
+        });
+        rawResponse = res.response;
+      } else {
+        rawResponse = await callOpenAICompatible({
+          config: settings.textModel,
+          messages: [
+            { role: 'system', content: BATCH_TRIAGE_SYSTEM_PROMPT },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.05,
+          maxTokens: 1600,
+          timeoutMs: 45_000,
+        });
+      }
+
+      const parsedMap = parseBatchTriageResponse(rawResponse, chunk);
+      for (const [k, v] of parsedMap.entries()) {
+        allDecisions.set(k, v);
+      }
+    } catch (err) {
+      console.warn('[organizer] Batch triage failed, falling back to heuristic:', err);
+      const fallback = heuristicTriage(chunk);
+      for (const [k, v] of fallback.entries()) {
+        allDecisions.set(k, v);
+      }
+    }
+  }
+
+  return allDecisions;
+}
+
+// ---------- Stage B: Batch Structured Extraction (4-5 pure-text posts per call) ----------
+
+export function chunkPostsForBatchExtraction(
+  posts: RawPostInput[],
+  maxBatchSize = 5,
+  maxTotalChars = 9500
+): RawPostInput[][] {
+  const chunks: RawPostInput[][] = [];
+  let current: RawPostInput[] = [];
+  let currentChars = 0;
+
+  for (const post of posts) {
+    const len = (post.title?.length || 0) + (post.content?.length || 0) + 120;
+    if (
+      current.length > 0 &&
+      (current.length >= maxBatchSize || currentChars + len > maxTotalChars)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(post);
+    currentChars += len;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function applyCompanyFallback(structured: StructuredInterview, raw: RawPostInput): void {
+  if (structured.company !== '未知公司') return;
+  const fromHint =
+    raw.companyHints && raw.companyHints.length > 0
+      ? normalizeCompanyName(raw.companyHints[0])
+      : '未知公司';
+  const fallbackComp =
+    fromHint !== '未知公司'
+      ? fromHint
+      : inferCompanyFromText(`${raw.title} ${(raw.topicTags || []).join(' ')}`);
+  if (fallbackComp !== '未知公司') {
+    structured.company = fallbackComp;
+  }
+}
+
+export async function organizeRawPostsBatch(
+  posts: RawPostInput[],
+  settings: AppSettings
+): Promise<Map<string, OrganizeResult>> {
+  const results = new Map<string, OrganizeResult>();
+  if (posts.length === 0) return results;
+
+  const useAgy =
+    settings.aiEngine === 'agy-cli' && Boolean(resolveAgyExecutable(settings.agyCli.executablePath));
+  const useOpenAI =
+    !useAgy &&
+    Boolean(
+      settings.textModel.apiKey.trim() &&
+        settings.textModel.baseUrl.trim() &&
+        settings.textModel.model.trim()
+    );
+
+  // Heuristic mode or single post: direct organize
+  if ((!useAgy && !useOpenAI) || posts.length === 1) {
+    for (const post of posts) {
+      const key = `${post.platform}:${post.postId}`;
+      results.set(key, await organizeRawPost(post, settings));
+    }
+    return results;
+  }
+
+  // Separate vision posts (need image inspection) from pure-text posts (batchable!)
+  const visionPosts = posts.filter((p) => p.imageDataUrls && p.imageDataUrls.length > 0);
+  const textOnlyPosts = posts.filter((p) => !p.imageDataUrls || p.imageDataUrls.length === 0);
+
+  // Process pure-text posts in smart char-bounded batches (up to 5 posts per LLM call)
+  const textChunks = chunkPostsForBatchExtraction(textOnlyPosts, 5, 9500);
+  for (const chunk of textChunks) {
+    if (chunk.length === 1) {
+      const p = chunk[0];
+      results.set(`${p.platform}:${p.postId}`, await organizeRawPost(p, settings));
+      continue;
+    }
+
+    const batchPayload = chunk.map((p) => ({
+      postKey: `${p.platform}:${p.postId}`,
+      platform: p.platform === 'nowcoder' ? '牛客网' : p.platform === 'xiaohongshu' ? '小红书' : '手动录入',
+      title: p.title,
+      content: p.content,
+      publishDate:
+        p.publishDate && /^\d{4}-\d{2}-\d{2}$/.test(p.publishDate)
+          ? p.publishDate
+          : new Date().toISOString().slice(0, 10),
+      matchedKeyword: p.matchedKeyword,
+      companyHints: p.companyHints,
+      topicTags: p.topicTags,
+    }));
+
+    const batchPrompt = buildBatchExtractionPrompt(batchPayload);
+    const byKey = new Map(chunk.map((p) => [`${p.platform}:${p.postId}`, p]));
+
+    try {
+      let rawResponse: string;
+      const mode: OrganizerMode = useAgy ? 'agy-cli' : 'llm';
+
+      if (useAgy) {
+        const res = await callAgyCli({
+          config: { ...settings.agyCli, enableVision: false },
+          systemPrompt: INTERVIEW_ORGANIZER_SYSTEM_PROMPT,
+          userContent: batchPrompt,
+          timeoutMs: 160_000,
+        });
+        rawResponse = res.response;
+      } else {
+        rawResponse = await callOpenAICompatible({
+          config: settings.textModel,
+          messages: [
+            { role: 'system', content: INTERVIEW_ORGANIZER_SYSTEM_PROMPT },
+            { role: 'user', content: batchPrompt },
+          ],
+          temperature: 0.1,
+          maxTokens: 6000,
+          timeoutMs: 120_000,
+        });
+      }
+
+      const parsed = extractJsonFromText(rawResponse);
+      const arr = Array.isArray(parsed.results) ? parsed.results : [];
+
+      for (const item of arr) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const postKey = String(rec.postKey || '').trim();
+        const rawPost = byKey.get(postKey);
+        if (!rawPost) continue;
+
+        const fallbackDate =
+          rawPost.publishDate && /^\d{4}-\d{2}-\d{2}$/.test(rawPost.publishDate)
+            ? rawPost.publishDate
+            : new Date().toISOString().slice(0, 10);
+        const structured = sanitizeStructuredInterview(rec, fallbackDate);
+        applyCompanyFallback(structured, rawPost);
+        results.set(postKey, { structured, mode, usedVision: false });
+      }
+    } catch (err) {
+      console.warn('[organizer] Batch extraction failed, falling back per-post:', err);
+    }
+
+    // Automatic single-post fallback for any post missed by batch output
+    for (const p of chunk) {
+      const key = `${p.platform}:${p.postId}`;
+      if (!results.has(key)) {
+        results.set(key, await organizeRawPost(p, settings));
+      }
+    }
+  }
+
+  // Process image-bearing notes (multimodal vision)
+  for (const vp of visionPosts) {
+    const key = `${vp.platform}:${vp.postId}`;
+    results.set(key, await organizeRawPost(vp, settings));
+  }
+
+  return results;
 }
