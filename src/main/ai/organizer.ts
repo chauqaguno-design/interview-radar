@@ -64,7 +64,25 @@ export function sanitizeStructuredInterview(
   rawObj: Record<string, unknown>,
   fallbackDate: string
 ): StructuredInterview {
-  const isValid = Boolean(rawObj.isValidInterview);
+  let isValid = Boolean(rawObj.isValidInterview);
+  let forcedRejectReason = '';
+
+  // Code-level enforcement of Skill's qualityCheck self-verification rubric
+  const qc =
+    rawObj.qualityCheck && typeof rawObj.qualityCheck === 'object'
+      ? (rawObj.qualityCheck as Record<string, unknown>)
+      : null;
+  if (qc) {
+    if (qc.isFirstHandInterview === false) {
+      isValid = false;
+      forcedRejectReason = String(qc.reason || '非一手真实面经（题库合集/科普软文）');
+    } else if (String(qc.targetRoleMatch || '') === 'other_rejected') {
+      isValid = false;
+      const roleHint = qc.detectedRole ? `（${String(qc.detectedRole)}）` : '';
+      forcedRejectReason = String(qc.reason || `非目标岗位${roleHint}，仅收录 Java后端 / Agent开发岗`);
+    }
+  }
+
   const baguSections: BaguSection[] = [];
 
   if (Array.isArray(rawObj.baguSections)) {
@@ -85,10 +103,20 @@ export function sanitizeStructuredInterview(
   const notes = cleanStringArray(rawObj.notes, 4);
   const tags = cleanStringArray(rawObj.tags, 10);
 
-  const generalQuestions =
-    baguSections.reduce((sum, s) => sum + s.questions.length, 0) +
-    algorithms.length +
-    scenarios.length;
+  const baguCount = baguSections.reduce((sum, s) => sum + s.questions.length, 0);
+  const generalQuestions = baguCount + algorithms.length + scenarios.length;
+
+  // Reject mega-dump compilations (>35 bagu in a single post) and low-value posts (<2 general questions)
+  if (isValid && baguCount > 35) {
+    isValid = false;
+    forcedRejectReason = `单篇包含 ${baguCount} 道八股题，疑似题库汇总/机构拼盘而非单场一手面经`;
+  } else if (isValid && generalQuestions < 2) {
+    isValid = false;
+    forcedRejectReason =
+      projectQuestions.length > 0
+        ? '仅含原作者个人项目拷打，通用八股与手撕题不足 2 题'
+        : '提取到的有效通用面试题不足 2 题';
+  }
 
   const track = normalizeTrack(String(rawObj.track || ''));
   const secondaryTracks = Array.isArray(rawObj.secondaryTracks)
@@ -100,17 +128,12 @@ export function sanitizeStructuredInterview(
   const publishDateRaw = String(rawObj.publishDate || '').trim();
   const publishDate = /^\d{4}-\d{2}-\d{2}$/.test(publishDateRaw) ? publishDateRaw : fallbackDate;
 
-  const isEmptyGeneral = generalQuestions === 0;
-
   return {
-    isValidInterview: isValid && !isEmptyGeneral,
+    isValidInterview: isValid,
     rejectReason: !isValid
-      ? String(rawObj.rejectReason || '非有效面经（非目标岗位/非一手面经/水贴）')
-      : isEmptyGeneral
-        ? projectQuestions.length > 0
-          ? '仅包含原作者个人项目拷打，无通用八股或手撕题'
-          : '未提取到具体面试题目'
-        : undefined,
+      ? forcedRejectReason ||
+        String(rawObj.rejectReason || '非有效面经（非目标岗位/非一手面经/水贴）')
+      : undefined,
     category: normalizeCategory(String(rawObj.category || '')),
     track,
     secondaryTracks: Array.from(new Set(secondaryTracks)),

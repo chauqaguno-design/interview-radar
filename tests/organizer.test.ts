@@ -220,5 +220,52 @@ describe('organizer & URL extractors', () => {
     expect(inferCompanyFromText('1. Java NIO 和 epoll 多路复用原理？')).toBe('未知公司');
     expect(inferCompanyFromText('反问：JD 上写的数据中台是什么意思？')).toBe('未知公司');
     expect(inferCompanyFromText('理想情况下缓存命中率应该很高，由此联想到热点 Key')).toBe('未知公司');
+
+    // Code-level enforcement of Skill qualityCheck + mega-dump (>35 bagu) rejection
+    const rejectedByQc = sanitizeStructuredInterview(
+      {
+        qualityCheck: {
+          isFirstHandInterview: false,
+          targetRoleMatch: 'agent_engineering',
+          detectedRole: 'Agent开发',
+          reason: '单知识点科普解析文',
+        },
+        isValidInterview: true,
+        category: '秋招',
+        track: 'Agent开发',
+        company: '美团',
+        baguSections: [{ domain: 'Tool Use与MCP协议', questions: ['MCP是什么？', 'MCP和Tool Calling区别？'] }],
+        algorithms: [],
+        scenarios: [],
+        projectQuestions: [],
+      },
+      '2026-12-10'
+    );
+    expect(rejectedByQc.isValidInterview).toBe(false);
+
+    const megaDump = sanitizeStructuredInterview(
+      {
+        isValidInterview: true,
+        category: '秋招',
+        track: 'Java后端',
+        company: '未知公司',
+        baguSections: [
+          {
+            domain: 'Java基础与集合',
+            questions: Array.from({ length: 20 }, (_, i) => `Java八股问题 ${i + 1}`),
+          },
+          {
+            domain: 'MySQL与数据库',
+            questions: Array.from({ length: 20 }, (_, i) => `MySQL八股问题 ${i + 1}`),
+          },
+        ],
+        algorithms: [],
+        scenarios: [],
+        projectQuestions: [],
+      },
+      '2026-12-10'
+    );
+    expect(megaDump.isValidInterview).toBe(false);
+    expect(megaDump.rejectReason).toContain('题库汇总');
   });
 });

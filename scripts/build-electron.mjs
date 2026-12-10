@@ -12,6 +12,9 @@ const sharedOptions = {
   format: 'cjs',
   sourcemap: false,
   external: ['electron'],
+  loader: {
+    '.md': 'text',
+  },
   alias: {
     '@shared': path.resolve(rootDir, 'src/shared'),
   },
