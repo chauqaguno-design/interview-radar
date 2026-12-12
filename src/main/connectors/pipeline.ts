@@ -25,14 +25,12 @@ import {
 import {
   extractXhsUrl,
   fetchXiaohongshuNote,
-  searchXiaohongshu,
+  XhsSpaSession,
 } from './xiaohongshu';
 import {
-  createWorkerWindow,
   PlatformAuthError,
   randomJitter,
 } from './sessionManager';
-import type { BrowserWindow } from 'electron';
 import { DEMO_SAMPLES } from '../storage/demoSamples';
 
 export interface PipelineHooks {
@@ -188,12 +186,12 @@ export class CrawlPipeline {
 
     const xhsHalted = { stopped: false };
     const nowcoderHalted = { stopped: false };
-    let sharedXhsWin: BrowserWindow | null = null;
-    const getSharedXhsWin = () => {
-      if (!sharedXhsWin || sharedXhsWin.isDestroyed()) {
-        sharedXhsWin = createWorkerWindow('xiaohongshu');
+    let xhsSession: XhsSpaSession | null = null;
+    const getXhsSession = () => {
+      if (!xhsSession) {
+        xhsSession = new XhsSpaSession();
       }
-      return sharedXhsWin;
+      return xhsSession;
     };
 
     try {
@@ -201,187 +199,12 @@ export class CrawlPipeline {
         run.warnings.push('尚未启用任何关键词，请在「偏好设置」开启订阅词或输入自定义探索关键词');
       }
 
-      const candidates: Array<{
-        platform: 'nowcoder' | 'xiaohongshu';
-        postId: string;
-        url: string;
-        title: string;
-        keyword: string;
-        trackHint: TrackDirection;
-        categoryHint?: RecruitmentCategory;
-        topicTags?: string[];
-        snippet?: string;
-        publishDate?: string;
-      }> = [];
       const batchSeen = new Set<string>();
 
-      // Phase 1: Search candidates across keywords & platforms
-      for (const q of params.queries) {
-        if (this.cancelRequested) break;
-
-        if (q.platforms.includes('nowcoder') && !nowcoderHalted.stopped) {
-          this.emit({
-            runId,
-            stage: 'searching',
-            platform: 'nowcoder',
-            message: rangeLabel
-              ? `正在牛客探索「${q.keyword}」（${rangeLabel}）…`
-              : `正在牛客搜索「${q.keyword}」…`,
-          });
-          try {
-            const list = await searchNowcoder(q.keyword, {
-              limit: params.maxPostsPerKeyword,
-              startDate: params.startDate,
-              endDate: params.endDate,
-            });
-            for (const item of list) {
-              const key = `nowcoder:${item.postId}`;
-              if (batchSeen.has(key)) continue;
-              batchSeen.add(key);
-              candidates.push({
-                platform: 'nowcoder',
-                postId: item.postId,
-                url: item.url,
-                title: item.title,
-                keyword: q.keyword,
-                trackHint: q.trackHint,
-                categoryHint: q.categoryHint,
-                topicTags: item.topicTags,
-                snippet: item.snippet,
-                publishDate: item.publishDate,
-              });
-            }
-          } catch (err) {
-            if (err instanceof PlatformAuthError) {
-              nowcoderHalted.stopped = true;
-              run.warnings.push(err.message);
-            } else {
-              run.warnings.push(
-                `牛客搜索「${q.keyword}」失败：${err instanceof Error ? err.message : String(err)}`
-              );
-            }
-          }
-          if (!this.cancelRequested) await randomJitter(1400, 2600);
-        }
-
-        if (this.cancelRequested) break;
-
-        if (q.platforms.includes('xiaohongshu') && !xhsHalted.stopped) {
-          this.emit({
-            runId,
-            stage: 'searching',
-            platform: 'xiaohongshu',
-            message: rangeLabel
-              ? `正在小红书探索「${q.keyword}」（${rangeLabel}）…`
-              : `正在小红书搜索「${q.keyword}」…`,
-          });
-          try {
-            const list = await searchXiaohongshu(
-              q.keyword,
-              {
-                limit: params.maxPostsPerKeyword,
-                startDate: params.startDate,
-                endDate: params.endDate,
-              },
-              getSharedXhsWin()
-            );
-            for (const item of list) {
-              const key = `xiaohongshu:${item.postId}`;
-              if (batchSeen.has(key)) continue;
-              batchSeen.add(key);
-              candidates.push({
-                platform: 'xiaohongshu',
-                postId: item.postId,
-                url: item.url,
-                title: item.title,
-                keyword: q.keyword,
-                trackHint: q.trackHint,
-                categoryHint: q.categoryHint,
-                publishDate: item.publishDate,
-              });
-            }
-          } catch (err) {
-            if (err instanceof PlatformAuthError) {
-              xhsHalted.stopped = true;
-              run.warnings.push(err.message);
-            } else {
-              run.warnings.push(
-                `小红书搜索「${q.keyword}」失败：${err instanceof Error ? err.message : String(err)}`
-              );
-            }
-          }
-          if (!this.cancelRequested) await randomJitter(3200, 5000);
-        }
-      }
-
-      run.scannedCount = candidates.length;
-
-      // Interleave NowCoder & Xiaohongshu candidates so both platforms enter the library evenly
-      const ncQueue = candidates.filter((c) => c.platform === 'nowcoder');
-      const xhsQueue = candidates.filter((c) => c.platform === 'xiaohongshu');
-      const orderedCandidates: typeof candidates = [];
-      const maxLen = Math.max(ncQueue.length, xhsQueue.length);
-      for (let i = 0; i < maxLen; i++) {
-        if (i < ncQueue.length) orderedCandidates.push(ncQueue[i]);
-        if (i < xhsQueue.length) orderedCandidates.push(xhsQueue[i]);
-      }
-
-      // Phase 2A: Deduplicate first, then run Stage A Fast Batch Pre-Fetch Triage (15 posts/call!)
-      const unseenCandidates: typeof orderedCandidates = [];
-      for (const cand of orderedCandidates) {
-        if (this.db.hasSeenPost(cand.platform, cand.postId)) {
-          run.duplicateCount += 1;
-        } else {
-          unseenCandidates.push(cand);
-        }
-      }
-
-      const survivorCandidates: typeof orderedCandidates = [];
-      if (unseenCandidates.length > 0 && !this.cancelRequested) {
-        this.emit({
-          runId,
-          stage: 'organizing',
-          message: `正在批量快筛 ${unseenCandidates.length} 条新候选帖子（每批 15 篇加速判断）…`,
-        });
-
-        const triageInputs = unseenCandidates.map((c) => ({
-          key: `${c.platform}:${c.postId}`,
-          platform: c.platform,
-          title: c.title,
-          snippet: c.snippet,
-          topicTags: c.topicTags,
-          publishDate: c.publishDate,
-        }));
-
-        const decisions = await batchTriageCandidates(triageInputs, settings, 15);
-        for (const cand of unseenCandidates) {
-          const key = `${cand.platform}:${cand.postId}`;
-          const dec = decisions.get(key);
-          if (dec && !dec.keep) {
-            run.filteredCount += 1;
-            this.db.markPostSeen(
-              cand.platform,
-              cand.postId,
-              'filtered',
-              `[批量快筛] ${dec.reason || '非目标岗位或非一手面经'}`
-            );
-          } else {
-            survivorCandidates.push(cand);
-          }
-        }
-
-        const triageFiltered = unseenCandidates.length - survivorCandidates.length;
-        this.emit({
-          runId,
-          stage: 'organizing',
-          message: `批量快筛完成：保留 ${survivorCandidates.length} 篇高价值候选，直接拦截 ${triageFiltered} 篇杂帖`,
-        });
-      }
-
-      // Phase 2B: Fetch details in mini-waves and batch-organize 4-5 pure-text posts at once!
       type PendingFetched = {
         raw: RawPostInput;
-        cand: (typeof survivorCandidates)[number];
+        trackHint: TrackDirection;
+        categoryHint?: RecruitmentCategory;
       };
       const pendingTextWave: PendingFetched[] = [];
 
@@ -402,11 +225,11 @@ export class CrawlPipeline {
             const organized = batchMap.get(key);
             if (!organized) continue;
 
-            if (organized.structured.category === '待分类' && item.cand.categoryHint) {
-              organized.structured.category = item.cand.categoryHint;
+            if (organized.structured.category === '待分类' && item.categoryHint) {
+              organized.structured.category = item.categoryHint;
             }
-            if (organized.structured.track === '待分类' && item.cand.trackHint !== '待分类') {
-              organized.structured.track = item.cand.trackHint;
+            if (organized.structured.track === '待分类' && item.trackHint !== '待分类') {
+              organized.structured.track = item.trackHint;
             }
             organized.structured.secondaryTracks = organized.structured.secondaryTracks.filter(
               (t) => t !== '待分类' && t !== organized.structured.track
@@ -436,89 +259,291 @@ export class CrawlPipeline {
         }
       };
 
-      let idx = 0;
-      for (const cand of survivorCandidates) {
-        if (this.cancelRequested) break;
-        idx += 1;
-        if (
-          (cand.platform === 'xiaohongshu' && xhsHalted.stopped) ||
-          (cand.platform === 'nowcoder' && nowcoderHalted.stopped)
-        ) {
-          continue;
-        }
-
-        this.emit({
-          runId,
-          stage: 'fetching',
-          platform: cand.platform,
-          current: idx,
-          total: survivorCandidates.length,
-          message: `拉取正文 (${idx}/${survivorCandidates.length})：${cand.title.slice(0, 32)}`,
-        });
-
-        let raw: RawPostInput;
-        try {
-          raw =
-            cand.platform === 'nowcoder'
-              ? await fetchNowcoderPost(cand.url, cand.keyword)
-              : await fetchXiaohongshuNote(cand.url, cand.keyword, getSharedXhsWin());
-          if (cand.topicTags && cand.topicTags.length > 0) {
-            raw.topicTags = Array.from(new Set([...(raw.topicTags || []), ...cand.topicTags]));
-          }
-          if ((!raw.title || raw.title === '牛客面经' || raw.title === '小红书面经笔记') && cand.title) {
-            raw.title = cand.title;
-          }
-        } catch (err) {
-          if (err instanceof PlatformAuthError) {
-            if (cand.platform === 'xiaohongshu') xhsHalted.stopped = true;
-            if (cand.platform === 'nowcoder') nowcoderHalted.stopped = true;
-            run.warnings.push(err.message);
-            continue;
-          }
-          run.warnings.push(
-            `抓取详情失败 (${cand.title.slice(0, 20)})：${err instanceof Error ? err.message : String(err)}`
-          );
-          continue;
-        }
-
-        if (this.cancelRequested) break;
-
+      const enqueueOrOrganize = async (
+        raw: RawPostInput,
+        hints: { trackHint: TrackDirection; categoryHint?: RecruitmentCategory },
+        ocrLabel: string
+      ) => {
         // Date-range check BEFORE spending AI quota
         if (params.startDate || params.endDate) {
           if (!isDateInRange(raw.publishDate, params.startDate, params.endDate)) {
             run.filteredCount += 1;
-            continue;
+            return;
           }
         }
 
         const hasImages = Boolean(raw.imageDataUrls && raw.imageDataUrls.length > 0);
         if (hasImages) {
-          // Image-bearing posts (XHS screenshots) go through dedicated multimodal extraction
+          await flushWave([{ raw, ...hints }], ocrLabel);
+          return;
+        }
+
+        pendingTextWave.push({ raw, ...hints });
+        const waveChars = pendingTextWave.reduce(
+          (sum, w) => sum + w.raw.content.length + w.raw.title.length,
+          0
+        );
+        if (pendingTextWave.length >= 5 || waveChars >= 8500) {
+          const batchToRun = pendingTextWave.splice(0, pendingTextWave.length);
           await flushWave(
-            [{ raw, cand }],
-            `正在识图并整理 (${idx}/${survivorCandidates.length})：${raw.title.slice(0, 24)}…`
+            batchToRun,
+            `正在批量 AI 整理 ${batchToRun.length} 篇面经（打包加速中，已入库 ${run.savedCount} 篇）…`
           );
-        } else {
-          pendingTextWave.push({ raw, cand });
-          const waveChars = pendingTextWave.reduce(
-            (sum, w) => sum + w.raw.content.length + w.raw.title.length,
-            0
-          );
-          if (pendingTextWave.length >= 5 || waveChars >= 8500) {
-            const batchToRun = pendingTextWave.splice(0, pendingTextWave.length);
-            await flushWave(
-              batchToRun,
-              `正在批量 AI 整理 ${batchToRun.length} 篇面经（进度 ${idx}/${survivorCandidates.length}，打包加速中）…`
-            );
+        }
+      };
+
+      // Interleaved per-keyword execution:
+      // 1) Xiaohongshu uses SPA in-page clicking + CDP /api/sns/web/v1/feed interception + pre-click Stage A triage
+      // 2) NowCoder runs between XHS keywords, naturally giving XHS a 15-30s human-like cooldown between keywords!
+      for (let qIdx = 0; qIdx < params.queries.length; qIdx++) {
+        const q = params.queries[qIdx];
+        if (this.cancelRequested) break;
+
+        // ---- A. Xiaohongshu (SPA + CDP + Pre-Click Batch Triage) ----
+        if (q.platforms.includes('xiaohongshu') && !xhsHalted.stopped && !this.cancelRequested) {
+          this.emit({
+            runId,
+            stage: 'searching',
+            platform: 'xiaohongshu',
+            message: rangeLabel
+              ? `正在小红书探索「${q.keyword}」（${rangeLabel}，SPA 模式）…`
+              : `正在小红书搜索「${q.keyword}」（SPA 模式）…`,
+          });
+
+          try {
+            await getXhsSession().exploreKeyword({
+              keyword: q.keyword,
+              options: {
+                limit: params.maxPostsPerKeyword,
+                startDate: params.startDate,
+                endDate: params.endDate,
+              },
+              isCancelled: () => this.cancelRequested,
+              selectSurvivors: async (candidates) => {
+                const unseen: typeof candidates = [];
+                for (const cand of candidates) {
+                  const key = `xiaohongshu:${cand.postId}`;
+                  if (batchSeen.has(key)) continue;
+                  batchSeen.add(key);
+                  run.scannedCount += 1;
+                  if (this.db.hasSeenPost('xiaohongshu', cand.postId)) {
+                    run.duplicateCount += 1;
+                  } else {
+                    unseen.push(cand);
+                  }
+                }
+                if (unseen.length === 0 || this.cancelRequested) return [];
+
+                this.emit({
+                  runId,
+                  stage: 'organizing',
+                  platform: 'xiaohongshu',
+                  message: `小红书「${q.keyword}」批量快筛 ${unseen.length} 条候选（点击前先滤杂帖）…`,
+                });
+                const decisions = await batchTriageCandidates(
+                  unseen.map((c) => ({
+                    key: `xiaohongshu:${c.postId}`,
+                    platform: 'xiaohongshu',
+                    title: c.title,
+                    publishDate: c.publishDate,
+                  })),
+                  settings,
+                  25
+                );
+                const kept: typeof candidates = [];
+                for (const cand of unseen) {
+                  const dec = decisions.get(`xiaohongshu:${cand.postId}`);
+                  if (dec && !dec.keep) {
+                    run.filteredCount += 1;
+                    this.db.markPostSeen(
+                      'xiaohongshu',
+                      cand.postId,
+                      'filtered',
+                      `[批量快筛] ${dec.reason || '非目标岗位或非一手面经'}`
+                    );
+                  } else {
+                    kept.push(cand);
+                  }
+                }
+                this.emit({
+                  runId,
+                  stage: 'organizing',
+                  platform: 'xiaohongshu',
+                  message: `小红书「${q.keyword}」快筛完成：保留 ${kept.length} 篇，直接跳过 ${unseen.length - kept.length} 篇杂帖`,
+                });
+                return kept;
+              },
+              onBeforeFetchNote: (cand, idx, total) => {
+                this.emit({
+                  runId,
+                  stage: 'fetching',
+                  platform: 'xiaohongshu',
+                  current: idx,
+                  total,
+                  message: `小红书页内读取 (${idx}/${total})：${cand.title.slice(0, 30)}`,
+                });
+              },
+              onNoteFetched: async (_cand, raw) => {
+                await enqueueOrOrganize(
+                  raw,
+                  { trackHint: q.trackHint, categoryHint: q.categoryHint },
+                  `正在识图并整理小红书笔记：${raw.title.slice(0, 24)}…`
+                );
+              },
+              onNoteWarning: (cand, msg) => {
+                run.warnings.push(`小红书 (${cand.title.slice(0, 18)})：${msg}`);
+              },
+            });
+          } catch (err) {
+            if (err instanceof PlatformAuthError) {
+              xhsHalted.stopped = true;
+              run.warnings.push(err.message);
+            } else {
+              run.warnings.push(
+                `小红书探索「${q.keyword}」失败：${err instanceof Error ? err.message : String(err)}`
+              );
+            }
           }
         }
 
-        if (!this.cancelRequested) {
-          if (cand.platform === 'xiaohongshu') {
-            await randomJitter(4500, 7200);
-          } else {
-            await randomJitter(1400, 2400);
+        if (this.cancelRequested) break;
+
+        // ---- B. NowCoder (Search API + Stage A Batch Triage + Stage B Batch Extract) ----
+        if (q.platforms.includes('nowcoder') && !nowcoderHalted.stopped && !this.cancelRequested) {
+          this.emit({
+            runId,
+            stage: 'searching',
+            platform: 'nowcoder',
+            message: rangeLabel
+              ? `正在牛客探索「${q.keyword}」（${rangeLabel}）…`
+              : `正在牛客搜索「${q.keyword}」…`,
+          });
+
+          try {
+            const list = await searchNowcoder(q.keyword, {
+              limit: params.maxPostsPerKeyword,
+              startDate: params.startDate,
+              endDate: params.endDate,
+            });
+
+            const unseen: typeof list = [];
+            for (const item of list) {
+              const key = `nowcoder:${item.postId}`;
+              if (batchSeen.has(key)) continue;
+              batchSeen.add(key);
+              run.scannedCount += 1;
+              if (this.db.hasSeenPost('nowcoder', item.postId)) {
+                run.duplicateCount += 1;
+              } else {
+                unseen.push(item);
+              }
+            }
+
+            let survivors = unseen;
+            if (unseen.length >= 3 && !this.cancelRequested) {
+              this.emit({
+                runId,
+                stage: 'organizing',
+                platform: 'nowcoder',
+                message: `牛客「${q.keyword}」批量快筛 ${unseen.length} 条候选…`,
+              });
+              const decisions = await batchTriageCandidates(
+                unseen.map((c) => ({
+                  key: `nowcoder:${c.postId}`,
+                  platform: 'nowcoder',
+                  title: c.title,
+                  snippet: c.snippet,
+                  topicTags: c.topicTags,
+                  publishDate: c.publishDate,
+                })),
+                settings,
+                25
+              );
+              survivors = [];
+              for (const cand of unseen) {
+                const dec = decisions.get(`nowcoder:${cand.postId}`);
+                if (dec && !dec.keep) {
+                  run.filteredCount += 1;
+                  this.db.markPostSeen(
+                    'nowcoder',
+                    cand.postId,
+                    'filtered',
+                    `[批量快筛] ${dec.reason || '非目标岗位或非一手面经'}`
+                  );
+                } else {
+                  survivors.push(cand);
+                }
+              }
+              this.emit({
+                runId,
+                stage: 'organizing',
+                platform: 'nowcoder',
+                message: `牛客「${q.keyword}」快筛完成：保留 ${survivors.length} 篇，直接跳过 ${unseen.length - survivors.length} 篇杂帖`,
+              });
+            }
+
+            for (let i = 0; i < survivors.length; i++) {
+              if (this.cancelRequested || nowcoderHalted.stopped) break;
+              const cand = survivors[i];
+              this.emit({
+                runId,
+                stage: 'fetching',
+                platform: 'nowcoder',
+                current: i + 1,
+                total: survivors.length,
+                message: `拉取牛客正文 (${i + 1}/${survivors.length})：${cand.title.slice(0, 30)}`,
+              });
+
+              let raw: RawPostInput;
+              try {
+                raw = await fetchNowcoderPost(cand.url, q.keyword);
+                if (cand.topicTags && cand.topicTags.length > 0) {
+                  raw.topicTags = Array.from(new Set([...(raw.topicTags || []), ...cand.topicTags]));
+                }
+                if ((!raw.title || raw.title === '牛客面经') && cand.title) {
+                  raw.title = cand.title;
+                }
+              } catch (err) {
+                if (err instanceof PlatformAuthError) {
+                  nowcoderHalted.stopped = true;
+                  run.warnings.push(err.message);
+                  break;
+                }
+                run.warnings.push(
+                  `抓取牛客详情失败 (${cand.title.slice(0, 20)})：${err instanceof Error ? err.message : String(err)}`
+                );
+                continue;
+              }
+
+              if (this.cancelRequested) break;
+              await enqueueOrOrganize(
+                raw,
+                { trackHint: q.trackHint, categoryHint: q.categoryHint },
+                `正在识图并整理牛客面经：${raw.title.slice(0, 24)}…`
+              );
+
+              if (!this.cancelRequested && i < survivors.length - 1) {
+                await randomJitter(1200, 2200);
+              }
+            }
+          } catch (err) {
+            if (err instanceof PlatformAuthError) {
+              nowcoderHalted.stopped = true;
+              run.warnings.push(err.message);
+            } else {
+              run.warnings.push(
+                `牛客搜索「${q.keyword}」失败：${err instanceof Error ? err.message : String(err)}`
+              );
+            }
           }
+        } else if (
+          q.platforms.includes('xiaohongshu') &&
+          !xhsHalted.stopped &&
+          qIdx < params.queries.length - 1 &&
+          !this.cancelRequested
+        ) {
+          // Only XHS enabled for this query — give a gentle human cooldown before switching keywords
+          await randomJitter(3500, 5200);
         }
       }
 
@@ -565,8 +590,8 @@ export class CrawlPipeline {
       this.emit({ runId, stage: 'error', message: `任务异常：${run.errorMessage}` });
       return run;
     } finally {
-      if (sharedXhsWin && !sharedXhsWin.isDestroyed()) {
-        sharedXhsWin.destroy();
+      if (xhsSession) {
+        xhsSession.destroy();
       }
       this.running = false;
       this.cancelRequested = false;

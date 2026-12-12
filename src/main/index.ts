@@ -148,6 +148,8 @@ const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
 } else {
+  app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
   app.on('second-instance', () => {
     showMainWindow();
   });

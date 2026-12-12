@@ -289,8 +289,17 @@ export async function callAgyCli(params: {
 
     args.push('-p', promptText);
 
-    // Always use os.tmpdir() as cwd so Windows never locks stageDir with EBUSY on cleanup
-    const res = await runProcess(executable, args, (timeoutSec + 15) * 1000, os.tmpdir());
+    // Always use os.tmpdir() as cwd so Windows never locks stageDir with EBUSY on cleanup.
+    // Retry up to 2 times with backoff on transient proxy/network EOF hiccups (e.g. loadCodeAssist EOF).
+    let res = await runProcess(executable, args, (timeoutSec + 15) * 1000, os.tmpdir());
+    for (let retry = 1; retry <= 2 && res.code !== 0; retry++) {
+      const errOut = (res.stderr || res.stdout || '').trim();
+      if (!/EOF|ECONNRESET|ETIMEDOUT|TLS|FetchAvailableModels|socket hang up|connection reset|context deadline/i.test(errOut)) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, retry * 2500));
+      res = await runProcess(executable, args, (timeoutSec + 15) * 1000, os.tmpdir());
+    }
     if (res.code !== 0) {
       const errDetail = (res.stderr || res.stdout || '').trim().slice(0, 260);
       throw new Error(`Antigravity CLI 返回异常 (exit ${res.code})：${errDetail}`);

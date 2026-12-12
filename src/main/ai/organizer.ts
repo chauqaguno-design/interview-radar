@@ -959,7 +959,11 @@ export async function organizeRawPostsBatch(
     for (const p of chunk) {
       const key = `${p.platform}:${p.postId}`;
       if (!results.has(key)) {
-        results.set(key, await organizeRawPost(p, settings));
+        try {
+          results.set(key, await organizeRawPost(p, settings));
+        } catch (fallbackErr) {
+          console.warn('[organizer] Single-post fallback failed for', key, fallbackErr);
+        }
       }
     }
   }

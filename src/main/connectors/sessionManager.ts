@@ -7,11 +7,28 @@ export class PlatformAuthError extends Error {
   constructor(
     public readonly platform: AuthPlatform,
     public readonly code: 'needs_auth' | 'captcha_required',
-    message: string
+    message: string,
+    public readonly verificationUrl?: string
   ) {
     super(message);
     this.name = 'PlatformAuthError';
   }
+}
+
+const lastVerificationUrls: Partial<Record<AuthPlatform, string>> = {};
+
+export function setLastVerificationUrl(platform: AuthPlatform, url: string | undefined): void {
+  if (url && /^https?:\/\//i.test(url)) {
+    lastVerificationUrls[platform] = url;
+  }
+}
+
+export function getLastVerificationUrl(platform: AuthPlatform): string | undefined {
+  return lastVerificationUrls[platform];
+}
+
+export function clearLastVerificationUrl(platform: AuthPlatform): void {
+  delete lastVerificationUrls[platform];
 }
 
 export function getPartitionName(platform: AuthPlatform): string {
@@ -73,14 +90,18 @@ export async function openPlatformLoginWindow(
   parent?: BrowserWindow | null
 ): Promise<PlatformAuthStatus> {
   configurePlatformSession(platform);
+  const pendingVerifyUrl = lastVerificationUrls[platform];
   const targetUrl =
-    platform === 'nowcoder'
+    pendingVerifyUrl ||
+    (platform === 'nowcoder'
       ? 'https://www.nowcoder.com/login'
-      : 'https://www.xiaohongshu.com/explore';
+      : 'https://www.xiaohongshu.com/explore');
   const title =
     platform === 'nowcoder'
       ? '登录牛客网 — 登录后直接关闭此窗口即可保存登录态'
-      : '登录小红书 — 扫码登录（或完成安全验证）后关闭此窗口即可';
+      : pendingVerifyUrl
+        ? '小红书安全验证 — 请完成页面验证（若无需验证可浏览一条笔记）后关闭此窗口'
+        : '登录小红书 — 扫码登录（或完成安全验证）后关闭此窗口即可';
 
   const win = new BrowserWindow({
     width: 1120,
@@ -103,6 +124,7 @@ export async function openPlatformLoginWindow(
     win.once('closed', () => resolve());
   });
 
+  clearLastVerificationUrl(platform);
   return getPlatformAuthStatus(platform);
 }
 
@@ -171,9 +193,13 @@ export async function fetchImageAsDataUrl(params: {
   maxBytes?: number;
 }): Promise<string | null> {
   const maxBytes = params.maxBytes ?? 5 * 1024 * 1024;
-  const normalized = params.imageUrl.startsWith('//')
+  let normalized = params.imageUrl.startsWith('//')
     ? `https:${params.imageUrl}`
     : params.imageUrl.trim();
+  // Electron ses.fetch blocks plain http:// on xhscdn.com with ERR_BLOCKED_BY_CLIENT; upgrade to https://
+  if (/^http:\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^http:\/\//i, 'https://');
+  }
   if (!/^https?:\/\//i.test(normalized)) return null;
 
   const ses = configurePlatformSession(params.platform);
