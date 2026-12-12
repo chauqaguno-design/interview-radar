@@ -27,6 +27,7 @@ export interface XhsSearchCandidate {
   publishDate?: string;
   author?: string;
   hasToken?: boolean;
+  scrollTop?: number;
 }
 
 export interface XhsSearchOptions {
@@ -434,6 +435,7 @@ export class XhsSpaSession {
     keyword: string;
     options?: XhsSearchOptions;
     isCancelled?: () => boolean;
+    isAlreadySeen?: (postId: string) => boolean;
     selectSurvivors: (candidates: XhsSearchCandidate[]) => Promise<XhsSearchCandidate[]>;
     onBeforeFetchNote?: (cand: XhsSearchCandidate, idx: number, total: number) => void;
     onNoteFetched: (cand: XhsSearchCandidate, raw: RawPostInput) => Promise<void>;
@@ -450,7 +452,20 @@ export class XhsSpaSession {
 
     const opts = params.options || {};
     const limit = opts.limit ?? 8;
-    const maxScrolls = Math.min(3, opts.maxScrolls ?? (opts.startDate ? 2 : 1));
+    const spanDays =
+      opts.startDate && opts.endDate
+        ? Math.max(
+            1,
+            Math.ceil(
+              (new Date(`${opts.endDate}T23:59:59`).getTime() -
+                new Date(`${opts.startDate}T00:00:00`).getTime()) /
+                86_400_000
+            )
+          )
+        : 0;
+    const defaultMaxScrolls =
+      limit >= 12 || spanDays >= 30 ? 6 : opts.startDate ? 3 : 1;
+    const maxScrolls = Math.min(8, opts.maxScrolls ?? defaultMaxScrolls);
     const win = await this.ensureWindowReady();
 
     this.searchMetaById.clear();
@@ -502,58 +517,101 @@ export class XhsSpaSession {
     const timeFilter = pickXhsTimeFilter(opts.startDate, opts.endDate);
     await this.applyNativeSearchFilters(win, timeFilter);
 
-    // Gentle human-paced scrolling to render enough cards in DOM without losing top cards
-    for (let s = 0; s < maxScrolls; s++) {
-      if (params.isCancelled?.()) break;
-      const countNow = await win.webContents.executeJavaScript(
-        `document.querySelectorAll('section.note-item').length`
-      );
-      if (countNow >= Math.max(limit * 2, 20)) break;
-      await win.webContents.executeJavaScript(`window.scrollBy({ top: 960, behavior: 'smooth' })`);
-      await sleep(1600);
-    }
-    // Scroll back to top so all rendered cards are ready for clean in-page clicking
-    await win.webContents.executeJavaScript(`window.scrollTo({ top: 0, behavior: 'instant' })`);
-    await sleep(500);
-
-    // Collect rendered non-video cards from DOM + enrich with CDP search/notes API metadata
-    const domCards = (await win.webContents.executeJavaScript(`
-      (() => {
-        const out = [];
-        const seen = new Set();
-        const cards = Array.from(document.querySelectorAll('section.note-item'));
-        for (const card of cards) {
-          if (card.querySelector('.play-icon, [class*="play-icon"], svg[class*="play"]')) continue;
-          const links = Array.from(card.querySelectorAll('a[href*="/explore/"], a[href*="/search_result/"]'));
-          if (!links.length) continue;
-          const tokenized = links.find((a) => a.href.includes('xsec_token='));
-          const cover = card.querySelector('a.cover[href]');
-          const chosen = tokenized || cover || links[0];
-          const m = chosen.href.match(/\\/(?:explore|search_result)\\/([a-f0-9]{16,32})/i);
-          if (!m || seen.has(m[1])) continue;
-          seen.add(m[1]);
-          const title = (card.querySelector('.title span, .title, .footer .title')?.textContent || '')
-            .trim()
-            .replace(/\\s+/g, ' ');
-          const timeText = (card.querySelector('.time, [class*="publish"], [class*="date"]')?.textContent || '').trim();
-          const author = (card.querySelector('.author .name, .name')?.textContent || '').trim();
-          out.push({
-            id: m[1],
-            title: title.slice(0, 140),
-            href: chosen.href,
-            timeText,
-            author,
-          });
-        }
-        return out;
-      })();
-    `)) as Array<{
+    type DomCardSnapshot = {
       id: string;
       title: string;
       href: string;
       timeText: string;
       author: string;
-    }>;
+      scrollTop: number;
+    };
+    const domCardMap = new Map<string, DomCardSnapshot>();
+
+    const harvestVisibleCards = async (): Promise<number> => {
+      const batch = (await win.webContents.executeJavaScript(`
+        (() => {
+          const out = [];
+          const scrollY = Math.round(window.scrollY || 0);
+          const cards = Array.from(document.querySelectorAll('section.note-item'));
+          for (const card of cards) {
+            if (card.querySelector('.play-icon, [class*="play-icon"], svg[class*="play"]')) continue;
+            const links = Array.from(card.querySelectorAll('a[href*="/explore/"], a[href*="/search_result/"]'));
+            if (!links.length) continue;
+            const tokenized = links.find((a) => a.href.includes('xsec_token='));
+            const cover = card.querySelector('a.cover[href]');
+            const chosen = tokenized || cover || links[0];
+            const m = chosen.href.match(/\\/(?:explore|search_result)\\/([a-f0-9]{16,32})/i);
+            if (!m) continue;
+            const title = (card.querySelector('.title span, .title, .footer .title')?.textContent || '')
+              .trim()
+              .replace(/\\s+/g, ' ');
+            const timeText = (card.querySelector('.time, [class*="publish"], [class*="date"]')?.textContent || '').trim();
+            const author = (card.querySelector('.author .name, .name')?.textContent || '').trim();
+            out.push({
+              id: m[1],
+              title: title.slice(0, 140),
+              href: chosen.href,
+              timeText,
+              author,
+              scrollTop: scrollY,
+            });
+          }
+          return out;
+        })();
+      `)) as DomCardSnapshot[];
+
+      let added = 0;
+      for (const item of batch) {
+        const prev = domCardMap.get(item.id);
+        if (!prev) {
+          domCardMap.set(item.id, item);
+          added += 1;
+        } else if (item.href.includes('xsec_token=') && !prev.href.includes('xsec_token=')) {
+          domCardMap.set(item.id, { ...prev, href: item.href });
+        }
+      }
+      return added;
+    };
+
+    const countUnseenMatching = (): number => {
+      let n = 0;
+      for (const card of domCardMap.values()) {
+        const apiMeta = this.searchMetaById.get(card.id);
+        if (apiMeta?.type === 'video') continue;
+        const title = (apiMeta?.title || card.title || '').trim();
+        if (
+          title &&
+          (XHS_SPAM_TITLE.test(title) ||
+            (XHS_PURE_FRONTEND.test(title) && !XHS_TARGET_DEV.test(title)))
+        ) {
+          continue;
+        }
+        if (title && !XHS_INTERVIEW_SIGNAL.test(title)) continue;
+        if (params.isAlreadySeen?.(`xhs_${card.id}`)) continue;
+        n += 1;
+      }
+      return n;
+    };
+
+    // Incremental harvest across gentle human-paced scrolls so virtualized cards are never lost
+    await harvestVisibleCards();
+    const targetUnseenPool = Math.max(limit * 2, 22);
+    let staleScrolls = 0;
+    for (let s = 0; s < maxScrolls; s++) {
+      if (params.isCancelled?.()) break;
+      if (countUnseenMatching() >= targetUnseenPool) break;
+      await win.webContents.executeJavaScript(`window.scrollBy({ top: 1050, behavior: 'smooth' })`);
+      await sleep(1700);
+      const newlyFound = await harvestVisibleCards();
+      if (newlyFound === 0) {
+        staleScrolls += 1;
+        if (staleScrolls >= 2) break;
+      } else {
+        staleScrolls = 0;
+      }
+    }
+
+    const domCards = Array.from(domCardMap.values());
 
     const candidates: XhsSearchCandidate[] = [];
     for (const card of domCards) {
@@ -593,6 +651,7 @@ export class XhsSpaSession {
         publishDate: parsedDate ?? undefined,
         author: apiMeta?.author || card.author || undefined,
         hasToken: canonicalUrl.includes('xsec_token='),
+        scrollTop: card.scrollTop,
       });
     }
 
@@ -616,22 +675,35 @@ export class XhsSpaSession {
       this.feedById.delete(cand.noteId);
 
       // Click the card IN-PAGE to open XHS's native Vue detail modal (ZERO full-page reloads!)
-      const clicked = await win.webContents.executeJavaScript(`
-        (() => {
-          const targetId = ${JSON.stringify(cand.noteId)};
-          const cards = Array.from(document.querySelectorAll('section.note-item'));
-          const card = cards.find((c) => {
-            const links = Array.from(c.querySelectorAll('a[href]'));
-            return links.some((a) => a.href.includes(targetId));
-          });
-          if (!card) return false;
-          card.scrollIntoView({ behavior: 'instant', block: 'center' });
-          const trigger = card.querySelector('a.cover') || card.querySelector('a.title') || card.querySelector('a[href]');
-          if (!trigger) return false;
-          trigger.click();
-          return true;
-        })();
-      `);
+      // If XHS's virtual list unmounted the card after scrolling, scroll back to its recorded scrollTop first.
+      const tryClickCard = async (): Promise<boolean> =>
+        Boolean(
+          await win.webContents.executeJavaScript(`
+            (() => {
+              const targetId = ${JSON.stringify(cand.noteId)};
+              const cards = Array.from(document.querySelectorAll('section.note-item'));
+              const card = cards.find((c) => {
+                const links = Array.from(c.querySelectorAll('a[href]'));
+                return links.some((a) => a.href.includes(targetId));
+              });
+              if (!card) return false;
+              card.scrollIntoView({ behavior: 'instant', block: 'center' });
+              const trigger = card.querySelector('a.cover') || card.querySelector('a.title') || card.querySelector('a[href]');
+              if (!trigger) return false;
+              trigger.click();
+              return true;
+            })();
+          `)
+        );
+
+      let clicked = await tryClickCard();
+      if (!clicked && typeof cand.scrollTop === 'number') {
+        await win.webContents.executeJavaScript(
+          `window.scrollTo({ top: ${Math.max(0, Math.round(cand.scrollTop))}, behavior: 'instant' })`
+        );
+        await sleep(750);
+        clicked = await tryClickCard();
+      }
 
       if (!clicked) {
         params.onNoteWarning?.(cand, '卡片已离开当前列表视图，已跳过以防整页重载触发风控');

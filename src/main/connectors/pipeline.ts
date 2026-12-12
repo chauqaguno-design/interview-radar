@@ -252,6 +252,8 @@ export class CrawlPipeline {
               run.savedCount += 1;
             }
           }
+          // Persist running progress after every wave so long 90-day runs stay synced in DB
+          this.db.saveCrawlRun(run);
         } catch (err) {
           run.warnings.push(
             `批量整理面经失败：${err instanceof Error ? err.message : String(err)}`
@@ -319,6 +321,8 @@ export class CrawlPipeline {
                 endDate: params.endDate,
               },
               isCancelled: () => this.cancelRequested,
+              isAlreadySeen: (postId) =>
+                batchSeen.has(`xiaohongshu:${postId}`) || this.db.hasSeenPost('xiaohongshu', postId),
               selectSurvivors: async (candidates) => {
                 const unseen: typeof candidates = [];
                 for (const cand of candidates) {
@@ -424,6 +428,12 @@ export class CrawlPipeline {
               limit: params.maxPostsPerKeyword,
               startDate: params.startDate,
               endDate: params.endDate,
+              isAlreadySeen: (postId) =>
+                batchSeen.has(`nowcoder:${postId}`) || this.db.hasSeenPost('nowcoder', postId),
+              onDuplicateSkipped: () => {
+                run.scannedCount += 1;
+                run.duplicateCount += 1;
+              },
             });
 
             const unseen: typeof list = [];
@@ -481,6 +491,8 @@ export class CrawlPipeline {
                 message: `牛客「${q.keyword}」快筛完成：保留 ${survivors.length} 篇，直接跳过 ${unseen.length - survivors.length} 篇杂帖`,
               });
             }
+
+            survivors = survivors.slice(0, params.maxPostsPerKeyword);
 
             for (let i = 0; i < survivors.length; i++) {
               if (this.cancelRequested || nowcoderHalted.stopped) break;

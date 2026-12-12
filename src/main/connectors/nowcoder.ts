@@ -31,6 +31,8 @@ export interface NowcoderSearchOptions {
   startDate?: string;
   endDate?: string;
   maxPages?: number;
+  isAlreadySeen?: (postId: string) => boolean;
+  onDuplicateSkipped?: () => void;
 }
 
 const NON_INTERVIEW_TITLE_AD =
@@ -132,7 +134,20 @@ export async function searchNowcoder(
   const opts: NowcoderSearchOptions =
     typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions;
   const limit = opts.limit ?? 8;
-  const maxPages = opts.maxPages ?? (opts.startDate ? 14 : 3);
+  const spanDays =
+    opts.startDate && opts.endDate
+      ? Math.max(
+          1,
+          Math.ceil(
+            (new Date(`${opts.endDate}T23:59:59`).getTime() -
+              new Date(`${opts.startDate}T00:00:00`).getTime()) /
+              86_400_000
+          )
+        )
+      : 0;
+  const defaultMaxPages =
+    spanDays >= 45 ? 25 : spanDays >= 14 ? 18 : opts.startDate ? 12 : 4;
+  const maxPages = opts.maxPages ?? defaultMaxPages;
 
   const win = createWorkerWindow('nowcoder');
   try {
@@ -141,6 +156,7 @@ export async function searchNowcoder(
     await sleep(2200);
 
     const startMs = opts.startDate ? new Date(`${opts.startDate}T00:00:00`).getTime() : 0;
+    const endMs = opts.endDate ? new Date(`${opts.endDate}T23:59:59`).getTime() : 0;
 
     const rawResult = await win.webContents.executeJavaScript(`
       (async () => {
@@ -152,8 +168,10 @@ export async function searchNowcoder(
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const pages = [];
         const maxPages = ${maxPages};
-        const targetCandidateFloor = ${limit} * 2;
+        const targetCandidateFloor = Math.max(${limit} * 4, 36);
         const startMs = ${startMs};
+        const endMs = ${endMs};
+        const signalRe = /面经|凉经|一面|二面|三面|四面|终面|hr面|技术面|面试|手撕|八股|拷打/i;
         let collectedInWindow = 0;
 
         for (let page = 1; page <= maxPages; page++) {
@@ -187,11 +205,19 @@ export async function searchNowcoder(
                 d.contentData?.showTime ||
                 0
               );
+              const titleText = String(
+                d.contentData?.title || d.contentData?.newTitle || d.momentData?.title || d.momentData?.newTitle || ''
+              );
+              const isLikelyInterview =
+                !d.contentData?.recommendAd && (Boolean(d.interviewExp) || signalRe.test(titleText));
               if (ts > 1000000000000) {
                 pageDated += 1;
-                if (startMs > 0 && ts < startMs) pageOlder += 1;
-                else collectedInWindow += 1;
-              } else {
+                if (startMs > 0 && ts < startMs) {
+                  pageOlder += 1;
+                } else if ((endMs === 0 || ts <= endMs) && isLikelyInterview) {
+                  collectedInWindow += 1;
+                }
+              } else if (isLikelyInterview) {
                 collectedInWindow += 1;
               }
               return {
@@ -306,9 +332,16 @@ export async function searchNowcoder(
         if (!hasSignal) continue;
 
         seenUrls.add(norm.url);
+        const postId = extractNowcoderPostId(norm.url);
+        // Skip already-seen posts BEFORE counting against the keyword limit so wider date-range runs
+        // automatically dive past recently collected days into older days!
+        if (opts.isAlreadySeen?.(postId)) {
+          opts.onDuplicateSkipped?.();
+          continue;
+        }
         candidates.push({
           platform: 'nowcoder',
-          postId: extractNowcoderPostId(norm.url),
+          postId,
           title: norm.title || '牛客面经',
           url: norm.url,
           publishDate: parsedDate ?? undefined,
@@ -316,10 +349,11 @@ export async function searchNowcoder(
           topicTags: norm.topicTags,
           hasInterviewExp: norm.hasInterviewExp,
         });
-        if (candidates.length >= limit) break;
+        // Collect up to limit * 2 unseen candidates so Stage A triage still leaves up to `limit` survivors
+        if (candidates.length >= Math.max(limit * 2, limit + 4)) break;
       }
 
-      if (candidates.length >= limit) break;
+      if (candidates.length >= Math.max(limit * 2, limit + 4)) break;
       // Stop paginating once an entire page is strictly older than requested startDate
       if (opts.startDate && pageDatedCount >= 5 && pageOlderCount === pageDatedCount) {
         break;
