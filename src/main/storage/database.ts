@@ -8,11 +8,14 @@ import type {
   InterviewRecord,
   LibraryFilter,
   LibraryStats,
+  MasterGuideProgressPatch,
+  MasterUnitProgress,
   Platform,
   StructuredInterview,
   StudyStatus,
 } from '../../shared/types';
 import { createDefaultSettings } from '../../shared/defaults';
+import { findMasterUnit } from '../../shared/masterGuideData';
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
 
@@ -133,6 +136,15 @@ export class LocalDatabase {
         warnings_json TEXT NOT NULL DEFAULT '[]',
         error_message TEXT,
         range_label TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS master_guide_progress (
+        unit_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'unread',
+        checked_ids_json TEXT NOT NULL DEFAULT '[]',
+        starred INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
       );
     `);
 
@@ -651,5 +663,134 @@ export class LocalDatabase {
     }
     stmt.free();
     return list;
+  }
+
+  // ---------- Master Guide Progress ----------
+
+  private rowToMasterProgress(row: Record<string, unknown>): MasterUnitProgress {
+    const rawStatus = String(row.status || 'unread');
+    const status: StudyStatus =
+      rawStatus === 'done' || rawStatus === 'reading' || rawStatus === 'unread'
+        ? rawStatus
+        : 'unread';
+    let checkedQuestionIds: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row.checked_ids_json || '[]'));
+      if (Array.isArray(parsed)) {
+        checkedQuestionIds = Array.from(new Set(parsed.map(String)));
+      }
+    } catch {
+      checkedQuestionIds = [];
+    }
+    return {
+      unitId: String(row.unit_id),
+      status,
+      checkedQuestionIds,
+      starred: Boolean(row.starred),
+      note: String(row.note || ''),
+      updatedAt: String(row.updated_at || ''),
+    };
+  }
+
+  getAllMasterProgress(): Record<string, MasterUnitProgress> {
+    const stmt = this.db.prepare('SELECT * FROM master_guide_progress');
+    const result: Record<string, MasterUnitProgress> = {};
+    while (stmt.step()) {
+      const prog = this.rowToMasterProgress(stmt.getAsObject());
+      result[prog.unitId] = prog;
+    }
+    stmt.free();
+    return result;
+  }
+
+  getMasterProgress(unitId: string): MasterUnitProgress {
+    const stmt = this.db.prepare('SELECT * FROM master_guide_progress WHERE unit_id = ?');
+    stmt.bind([unitId]);
+    const found = stmt.step() ? this.rowToMasterProgress(stmt.getAsObject()) : null;
+    stmt.free();
+    return (
+      found ?? {
+        unitId,
+        status: 'unread',
+        checkedQuestionIds: [],
+        starred: false,
+        note: '',
+        updatedAt: '',
+      }
+    );
+  }
+
+  updateMasterProgress(
+    unitId: string,
+    patch: MasterGuideProgressPatch
+  ): MasterUnitProgress {
+    const existing = this.getMasterProgress(unitId);
+    const unit = findMasterUnit(unitId);
+    const allQuestionIds = unit ? unit.questions.map((q) => q.id) : [];
+    const validIdSet = allQuestionIds.length > 0 ? new Set(allQuestionIds) : null;
+
+    let status: StudyStatus = existing.status;
+    let checkedQuestionIds = existing.checkedQuestionIds;
+
+    if (Array.isArray(patch.checkedQuestionIds)) {
+      const normalized = Array.from(new Set(patch.checkedQuestionIds.map(String)));
+      checkedQuestionIds = validIdSet
+        ? normalized.filter((qid) => validIdSet.has(qid))
+        : normalized;
+      if (!patch.status) {
+        if (checkedQuestionIds.length === 0) {
+          status = 'unread';
+        } else if (allQuestionIds.length > 0 && checkedQuestionIds.length >= allQuestionIds.length) {
+          status = 'done';
+        } else {
+          status = 'reading';
+        }
+      }
+    }
+
+    if (patch.status) {
+      status = patch.status;
+      if (!Array.isArray(patch.checkedQuestionIds)) {
+        if (status === 'done' && allQuestionIds.length > 0) {
+          checkedQuestionIds = [...allQuestionIds];
+        } else if (status === 'unread') {
+          checkedQuestionIds = [];
+        }
+      }
+    }
+
+    const starred = typeof patch.starred === 'boolean' ? patch.starred : existing.starred;
+    const note = typeof patch.note === 'string' ? patch.note : existing.note;
+    const updatedAt = new Date().toISOString();
+
+    const stmt = this.db.prepare(`
+      INSERT INTO master_guide_progress (unit_id, status, checked_ids_json, starred, note, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(unit_id) DO UPDATE SET
+        status = excluded.status,
+        checked_ids_json = excluded.checked_ids_json,
+        starred = excluded.starred,
+        note = excluded.note,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run([
+      unitId,
+      status,
+      JSON.stringify(checkedQuestionIds),
+      starred ? 1 : 0,
+      note,
+      updatedAt,
+    ]);
+    stmt.free();
+    this.persist();
+
+    return {
+      unitId,
+      status,
+      checkedQuestionIds,
+      starred,
+      note,
+      updatedAt,
+    };
   }
 }

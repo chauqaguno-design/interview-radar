@@ -2,12 +2,13 @@ import React from 'react';
 import type { PlatformAuthStatus, ThemeMode } from '../../shared/types';
 import { Icon, type IconName } from './Icon';
 
-export type NavTab = 'library' | 'collector' | 'accounts' | 'settings';
+export type NavTab = 'library' | 'master' | 'collector' | 'accounts' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   totalCount: number;
+  masterProgressText?: string;
   isSyncing: boolean;
   authStatuses: PlatformAuthStatus[];
   nextRunText: string;
@@ -20,6 +21,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
   totalCount,
+  masterProgressText,
   isSyncing,
   authStatuses,
   nextRunText,
@@ -37,6 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     spin?: boolean;
   }> = [
     { id: 'library', label: '面经知识库', icon: 'book', badge: String(totalCount) },
+    { id: 'master', label: '八股母题', icon: 'layers', badge: masterProgressText },
     {
       id: 'collector',
       label: '采集与收录',

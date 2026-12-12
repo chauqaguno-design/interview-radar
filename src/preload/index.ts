@@ -5,6 +5,7 @@ import type {
   CrawlProgressEvent,
   InterviewProgressPatch,
   LibraryFilter,
+  MasterGuideProgressPatch,
   MianjingAPI,
   ModelConfig,
   RangeExploreRequest,
@@ -73,6 +74,12 @@ const api: MianjingAPI = {
   testAgyCliConnection: (config: AgyCliConfig) =>
     ipcRenderer.invoke('settings:testAgyCli', config),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+
+  // Master Guide
+  getMasterProgress: () => ipcRenderer.invoke('master:getProgress'),
+  updateMasterProgress: (unitId: string, patch: MasterGuideProgressPatch) =>
+    ipcRenderer.invoke('master:updateProgress', unitId, patch),
+  exportMasterGuideMarkdown: () => ipcRenderer.invoke('master:exportMarkdown'),
 };
 
 contextBridge.exposeInMainWorld('mianjingAPI', api);

@@ -27,6 +27,14 @@ export type IconName =
   | 'eye-off'
   | 'calendar'
   | 'compass'
+  | 'layers'
+  | 'chevron-right'
+  | 'chevron-down'
+  | 'arrow-left'
+  | 'arrow-right'
+  | 'check'
+  | 'rotate-ccw'
+  | 'target'
   | 'x';
 
 interface IconProps {
@@ -194,6 +202,41 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <circle cx="12" cy="12" r="9" />
       <polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8" />
+    </>
+  ),
+  layers: (
+    <>
+      <polygon points="12 3 3 7.5 12 12 21 7.5 12 3" />
+      <polyline points="3 12 12 16.5 21 12" />
+      <polyline points="3 16.5 12 21 21 16.5" />
+    </>
+  ),
+  'chevron-right': <polyline points="9 6 15 12 9 18" />,
+  'chevron-down': <polyline points="6 9 12 15 18 9" />,
+  'arrow-left': (
+    <>
+      <path d="M19 12H5" />
+      <polyline points="11 6 5 12 11 18" />
+    </>
+  ),
+  'arrow-right': (
+    <>
+      <path d="M5 12h14" />
+      <polyline points="13 6 19 12 13 18" />
+    </>
+  ),
+  check: <polyline points="5 12.5 10 17.5 19 7.5" />,
+  'rotate-ccw': (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+    </>
+  ),
+  target: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
     </>
   ),
   x: (

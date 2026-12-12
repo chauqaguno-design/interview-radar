@@ -1,15 +1,18 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type {
   AgyCliConfig,
   AppSettings,
   InterviewProgressPatch,
   LibraryFilter,
+  MasterGuideProgressPatch,
   ModelConfig,
   RangeExploreRequest,
   RecruitmentCategory,
   TrackDirection,
 } from '../shared/types';
+import { renderMasterGuideMarkdown } from '../shared/masterGuideData';
 import { LocalDatabase } from './storage/database';
 import { renderInterviewMarkdown } from './storage/markdownWriter';
 import { testModelConnection } from './ai/organizer';
@@ -226,5 +229,27 @@ export function registerIpcHandlers(params: {
       nextRunText: getNextRunDescription(settings, db.getLastDailyRunDate()),
       dataDir: app.getPath('userData'),
     };
+  });
+
+  // ---------- Master Guide ----------
+  ipcMain.handle('master:getProgress', () => {
+    return db.getAllMasterProgress();
+  });
+
+  ipcMain.handle(
+    'master:updateProgress',
+    (_e, unitId: string, patch: MasterGuideProgressPatch) => {
+      return db.updateMasterProgress(unitId, patch);
+    }
+  );
+
+  ipcMain.handle('master:exportMarkdown', () => {
+    const settings = db.getSettings();
+    fs.mkdirSync(settings.outputDir, { recursive: true });
+    const progress = db.getAllMasterProgress();
+    const markdown = renderMasterGuideMarkdown(progress);
+    const filePath = path.join(settings.outputDir, '近90天后端与Agent高频八股母题总纲.md');
+    fs.writeFileSync(filePath, markdown, 'utf-8');
+    return { filePath };
   });
 }

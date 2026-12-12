@@ -226,6 +226,61 @@ export interface ModelPreset {
   note: string;
 }
 
+export type MasterBattlefield = 'backend' | 'agent' | 'practice';
+
+export interface MasterBackboneStep {
+  title: string;
+  detail: string;
+}
+
+export interface MasterQuestionItem {
+  id: string;
+  text: string;
+  companies: string[];
+}
+
+export interface MasterUnit {
+  id: string;
+  code: string;
+  domainId: string;
+  battlefield: MasterBattlefield;
+  title: string;
+  priority: 'P0' | 'P1';
+  heatLabel: string;
+  companies: string[];
+  masterQuestion: string;
+  backbone: MasterBackboneStep[];
+  questions: MasterQuestionItem[];
+}
+
+export interface MasterDomain {
+  id: string;
+  battlefield: MasterBattlefield;
+  index: number;
+  title: string;
+  subtitle: string;
+  linkedRecordDomains: string[];
+  baselineCount: number;
+  priority: 'P0' | 'P1';
+  units: MasterUnit[];
+}
+
+export interface MasterUnitProgress {
+  unitId: string;
+  status: StudyStatus;
+  checkedQuestionIds: string[];
+  starred: boolean;
+  note: string;
+  updatedAt: string;
+}
+
+export interface MasterGuideProgressPatch {
+  status?: StudyStatus;
+  checkedQuestionIds?: string[];
+  starred?: boolean;
+  note?: string;
+}
+
 export interface MianjingAPI {
   // Library
   listInterviews: (filter?: LibraryFilter) => Promise<InterviewRecord[]>;
@@ -278,4 +333,12 @@ export interface MianjingAPI {
   listAgyModels: (customPath?: string) => Promise<AgyModelOption[]>;
   testAgyCliConnection: (config: AgyCliConfig) => Promise<{ ok: boolean; message: string }>;
   getAppInfo: () => Promise<{ version: string; nextRunText: string; dataDir: string }>;
+
+  // Master Guide
+  getMasterProgress: () => Promise<Record<string, MasterUnitProgress>>;
+  updateMasterProgress: (
+    unitId: string,
+    patch: MasterGuideProgressPatch
+  ) => Promise<MasterUnitProgress>;
+  exportMasterGuideMarkdown: () => Promise<{ filePath: string }>;
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppSettings,
   CrawlProgressEvent,
@@ -7,16 +7,21 @@ import type {
   InterviewRecord,
   LibraryFilter,
   LibraryStats,
+  MasterGuideProgressPatch,
+  MasterUnitProgress,
   PlatformAuthStatus,
   RangeExploreRequest,
   RecruitmentCategory,
+  StudyStatus,
   ThemeMode,
   TrackDirection,
 } from '../shared/types';
+import { computeMasterGuideStats, findMasterUnit } from '../shared/masterGuideData';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { ToastStack, type ToastMessage } from './components/Toast';
 import { Icon } from './components/Icon';
 import { LibraryView } from './views/LibraryView';
+import { MasterGuideView } from './views/MasterGuideView';
 import { CollectorView } from './views/CollectorView';
 import { AccountsView } from './views/AccountsView';
 import { SettingsView } from './views/SettingsView';
@@ -37,8 +42,13 @@ export const App: React.FC = () => {
   const [nextRunText, setNextRunText] = useState('每日 21:30');
   const [authStatuses, setAuthStatuses] = useState<PlatformAuthStatus[]>([]);
   const [records, setRecords] = useState<InterviewRecord[]>([]);
+  const [allRecords, setAllRecords] = useState<InterviewRecord[]>([]);
   const recordsRef = useRef<InterviewRecord[]>([]);
   recordsRef.current = records;
+  const [masterProgress, setMasterProgress] = useState<Record<string, MasterUnitProgress>>({});
+  const masterProgressRef = useRef<Record<string, MasterUnitProgress>>({});
+  masterProgressRef.current = masterProgress;
+  const masterUpdateSeqRef = useRef<Map<string, number>>(new Map());
   const [stats, setStats] = useState<LibraryStats>(EMPTY_STATS);
   const [filter, setFilter] = useState<LibraryFilter>({ category: '全部', track: '全部' });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -58,11 +68,13 @@ export const App: React.FC = () => {
 
   const refreshLibrary = useCallback(
     async (nextFilter: LibraryFilter = filter, preferId?: string) => {
-      const [list, st] = await Promise.all([
+      const [list, fullList, st] = await Promise.all([
         window.mianjingAPI.listInterviews(nextFilter),
+        window.mianjingAPI.listInterviews({ category: '全部', track: '全部' }),
         window.mianjingAPI.getLibraryStats(),
       ]);
       setRecords(list);
+      setAllRecords(fullList);
       setStats(st);
       setSelectedId((prev) => {
         if (preferId && list.some((x) => x.id === preferId)) return preferId;
@@ -74,12 +86,13 @@ export const App: React.FC = () => {
   );
 
   const refreshMeta = useCallback(async () => {
-    const [cfg, info, auth, runList, running] = await Promise.all([
+    const [cfg, info, auth, runList, running, masterProg] = await Promise.all([
       window.mianjingAPI.getSettings(),
       window.mianjingAPI.getAppInfo(),
       window.mianjingAPI.getAuthStatuses(),
       window.mianjingAPI.getCrawlRuns(20),
       window.mianjingAPI.isSyncRunning(),
+      window.mianjingAPI.getMasterProgress(),
     ]);
     setSettings(cfg);
     document.documentElement.setAttribute('data-theme', cfg.theme || 'light');
@@ -87,6 +100,7 @@ export const App: React.FC = () => {
     setAuthStatuses(auth);
     setRuns(runList);
     setIsSyncing(running);
+    setMasterProgress(masterProg);
   }, []);
 
   // Initial load
@@ -128,13 +142,8 @@ export const App: React.FC = () => {
         setMarkdownContent(data.markdown);
       }
     })();
-    const handleTestAgyCli = async (draft: AppSettings) => {
-    const res = await window.mianjingAPI.testAgyCliConnection(draft.agyCli);
-    pushToast(res.ok ? 'success' : 'error', res.message);
-    return res;
-  };
 
-  return () => {
+    return () => {
       cancelled = true;
     };
   }, [selectedId, settings?.projectPolicy, settings?.directoryLayout]);
@@ -286,8 +295,88 @@ export const App: React.FC = () => {
     const updated = await window.mianjingAPI.updateInterviewProgress(id, patch);
     if (updated) {
       setRecords((prev) => prev.map((r) => (r.id === id ? updated : r)));
+      setAllRecords((prev) => prev.map((r) => (r.id === id ? updated : r)));
     }
   };
+
+  const handleUpdateMasterProgress = async (
+    unitId: string,
+    patch: MasterGuideProgressPatch
+  ) => {
+    const prev = masterProgressRef.current[unitId] ?? {
+      unitId,
+      status: 'unread' as StudyStatus,
+      checkedQuestionIds: [],
+      starred: false,
+      note: '',
+      updatedAt: '',
+    };
+    const unit = findMasterUnit(unitId);
+    const allIds = unit ? unit.questions.map((q) => q.id) : [];
+
+    let nextStatus: StudyStatus = prev.status;
+    let nextChecked = prev.checkedQuestionIds;
+
+    if (Array.isArray(patch.checkedQuestionIds)) {
+      nextChecked = Array.from(new Set(patch.checkedQuestionIds));
+      if (!patch.status) {
+        if (nextChecked.length === 0) nextStatus = 'unread';
+        else if (allIds.length > 0 && nextChecked.length >= allIds.length) nextStatus = 'done';
+        else nextStatus = 'reading';
+      }
+    }
+    if (patch.status) {
+      nextStatus = patch.status;
+      if (!Array.isArray(patch.checkedQuestionIds)) {
+        if (nextStatus === 'done' && allIds.length > 0) nextChecked = [...allIds];
+        else if (nextStatus === 'unread') nextChecked = [];
+      }
+    }
+
+    const optimistic: MasterUnitProgress = {
+      unitId,
+      status: nextStatus,
+      checkedQuestionIds: nextChecked,
+      starred: typeof patch.starred === 'boolean' ? patch.starred : prev.starred,
+      note: typeof patch.note === 'string' ? patch.note : prev.note,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextSeq = (masterUpdateSeqRef.current.get(unitId) ?? 0) + 1;
+    masterUpdateSeqRef.current.set(unitId, nextSeq);
+
+    const optimisticMap = { ...masterProgressRef.current, [unitId]: optimistic };
+    masterProgressRef.current = optimisticMap;
+    setMasterProgress(optimisticMap);
+
+    const saved = await window.mianjingAPI.updateMasterProgress(unitId, patch);
+    if (masterUpdateSeqRef.current.get(unitId) === nextSeq) {
+      setMasterProgress((curr) => ({ ...curr, [unitId]: saved }));
+    }
+  };
+
+  const handleExportMasterGuide = async () => {
+    try {
+      const { filePath } = await window.mianjingAPI.exportMasterGuideMarkdown();
+      pushToast('success', `已同步导出总纲及学习进度：${filePath}`);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleJumpToInterview = async (recordId: string) => {
+    if (recordsRef.current.some((r) => r.id === recordId)) {
+      setSelectedId(recordId);
+      setActiveTab('library');
+      return;
+    }
+    const resetFilter: LibraryFilter = { category: '全部', track: '全部' };
+    setFilter(resetFilter);
+    await refreshLibrary(resetFilter, recordId);
+    setActiveTab('library');
+  };
+
+  const masterStats = useMemo(() => computeMasterGuideStats(masterProgress), [masterProgress]);
 
   const handleDeleteRecord = async (id: string) => {
     const ok = await window.mianjingAPI.deleteInterview(id, true);
@@ -347,6 +436,7 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         totalCount={stats.total}
+        masterProgressText={`${masterStats.doneUnits}/${masterStats.totalUnits}`}
         isSyncing={isSyncing}
         authStatuses={authStatuses}
         nextRunText={nextRunText}
@@ -391,6 +481,16 @@ export const App: React.FC = () => {
             onToggleFlag={(id, flag) => void handleToggleFlag(id, flag)}
             onUpdateProgress={(id, patch) => void handleUpdateProgress(id, patch)}
             onDeleteRecord={(id) => void handleDeleteRecord(id)}
+          />
+        )}
+
+        {activeTab === 'master' && (
+          <MasterGuideView
+            allRecords={allRecords}
+            progressMap={masterProgress}
+            onUpdateProgress={(unitId, patch) => void handleUpdateMasterProgress(unitId, patch)}
+            onExportMarkdown={handleExportMasterGuide}
+            onJumpToInterview={(recordId) => void handleJumpToInterview(recordId)}
           />
         )}
 
