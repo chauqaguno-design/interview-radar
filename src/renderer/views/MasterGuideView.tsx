@@ -122,6 +122,7 @@ export const MasterGuideView: React.FC<MasterGuideViewProps> = ({
   });
   const [recallMode, setRecallMode] = useState(false);
   const [revealedSteps, setRevealedSteps] = useState<Record<number, boolean>>({});
+  const [showAllLinked, setShowAllLinked] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [noteSaveState, setNoteSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [exporting, setExporting] = useState(false);
@@ -264,6 +265,7 @@ export const MasterGuideView: React.FC<MasterGuideViewProps> = ({
       onUpdateProgress(pending.unitId, { note: pending.value });
     }
     setRevealedSteps({});
+    setShowAllLinked(false);
     setNoteDraft(progressMap[activeUnit.id]?.note ?? '');
     setNoteSaveState('idle');
     if (readerScrollRef.current) {
@@ -1035,7 +1037,26 @@ export const MasterGuideView: React.FC<MasterGuideViewProps> = ({
                       匹配 {activeLinkedRecords.length} 篇
                     </span>
                   </div>
-                  <span className="master-save-hint">点击直接跳转至对应面经全文</span>
+                  <div className="row-wrap" style={{ gap: 8 }}>
+                    <span className="master-save-hint">点击直接跳转至对应面经全文</span>
+                    {activeLinkedRecords.length > 8 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setShowAllLinked((prev) => !prev)}
+                      >
+                        <Icon
+                          name={showAllLinked ? 'chevron-down' : 'chevron-right'}
+                          size={13}
+                        />
+                        <span>
+                          {showAllLinked
+                            ? '收起至前 8 篇'
+                            : `展开全部 ${activeLinkedRecords.length} 篇`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {activeLinkedRecords.length === 0 ? (
@@ -1043,32 +1064,55 @@ export const MasterGuideView: React.FC<MasterGuideViewProps> = ({
                     本地面经库中暂未匹配到该领域的历史面经，可通过「采集与收录」补充采集。
                   </div>
                 ) : (
-                  <div className="master-linked-grid">
-                    {activeLinkedRecords.slice(0, 8).map(({ record, hitCount }) => (
+                  <>
+                    <div className="master-linked-grid">
+                      {(showAllLinked
+                        ? activeLinkedRecords
+                        : activeLinkedRecords.slice(0, 8)
+                      ).map(({ record, hitCount }) => (
+                        <button
+                          key={record.id}
+                          type="button"
+                          className="master-linked-card"
+                          onClick={() => onJumpToInterview(record.id)}
+                        >
+                          <div className="master-linked-top">
+                            <span className="master-linked-company">{record.company}</span>
+                            <span className="master-linked-hits">{hitCount} 题相关</span>
+                          </div>
+                          <div className="master-linked-title">{record.title}</div>
+                          <div className="master-linked-foot">
+                            <span>
+                              {record.publishDate} · {record.category}
+                            </span>
+                            <span
+                              className={`master-linked-status st-${record.studyStatus}`}
+                            >
+                              {STATUS_LABEL[record.studyStatus]}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {activeLinkedRecords.length > 8 && (
                       <button
-                        key={record.id}
                         type="button"
-                        className="master-linked-card"
-                        onClick={() => onJumpToInterview(record.id)}
+                        className="master-linked-more-btn"
+                        onClick={() => setShowAllLinked((prev) => !prev)}
                       >
-                        <div className="master-linked-top">
-                          <span className="master-linked-company">{record.company}</span>
-                          <span className="master-linked-hits">{hitCount} 题相关</span>
-                        </div>
-                        <div className="master-linked-title">{record.title}</div>
-                        <div className="master-linked-foot">
-                          <span>
-                            {record.publishDate} · {record.category}
-                          </span>
-                          <span
-                            className={`master-linked-status st-${record.studyStatus}`}
-                          >
-                            {STATUS_LABEL[record.studyStatus]}
-                          </span>
-                        </div>
+                        <Icon
+                          name={showAllLinked ? 'chevron-down' : 'chevron-right'}
+                          size={14}
+                        />
+                        <span>
+                          {showAllLinked
+                            ? `收起关联面经列表（仅显示最相关前 8 篇）`
+                            : `展开剩余 ${activeLinkedRecords.length - 8} 篇关联面经（共 ${activeLinkedRecords.length} 篇）`}
+                        </span>
                       </button>
-                    ))}
-                  </div>
+                    )}
+                  </>
                 )}
               </section>
             </div>
